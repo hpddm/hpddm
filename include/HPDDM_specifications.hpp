@@ -43,7 +43,7 @@ public:
 } // namespace std
 #endif
 
-#if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__))
+#if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__) || defined(__HIPCC__))
   #include <quadmath.h>
 namespace std
 {
@@ -91,7 +91,8 @@ inline void selectNu(unsigned short target, std::vector<std::pair<unsigned short
                      const K *const alphar, const K *const alphai, const K *const beta = nullptr)
 {
   for (unsigned short i = 0; i < n; ++i) {
-#if !defined(PETSC_PCHPDDM_MAXLEVELS) || !defined(PETSC_HAVE_REAL___FLOAT128) || defined(PETSC_SKIP_REAL___FLOAT128) || defined(__NVCC__) || defined(__CUDACC__)
+#if !defined(PETSC_PCHPDDM_MAXLEVELS) || !defined(PETSC_HAVE_REAL___FLOAT128) || defined(PETSC_SKIP_REAL___FLOAT128) || defined(__NVCC__) || \
+  defined(__CUDACC__) || defined(__HIPCC__)
     HPDDM::complex<underlying_type<K>> tmp(Wrapper<K>::is_complex ? alphar[i]
                                                                   : HPDDM::complex<underlying_type<K>>(HPDDM::real(alphar[i]), HPDDM::real(alphai[i])));
 #else

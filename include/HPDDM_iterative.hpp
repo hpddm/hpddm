@@ -247,28 +247,6 @@ private:
   }
   /* Function: allocate
          *  Allocates workspace arrays for <Iterative method::CG>. */
-  template <class K, std::enable_if_t<!Wrapper<K>::is_complex> * = nullptr>
-  static void allocate(K *&dir, K *&p, const int &n, const unsigned short extra = 0, const unsigned short it = 1, const unsigned short mu = 1)
-  {
-    if (extra == 0) {
-      dir = new K[(3 + std::max<std::size_t>(1, 4 * static_cast<std::size_t>(n))) * mu];
-      p   = dir + 3 * mu;
-    } else {
-      dir = new K[(3 + 2 * it + std::max<std::size_t>(1, (4 + 2 * it) * static_cast<std::size_t>(n))) * mu];
-      p   = dir + (3 + 2 * it) * static_cast<std::ptrdiff_t>(mu);
-    }
-  }
-  template <class K, std::enable_if_t<Wrapper<K>::is_complex> * = nullptr>
-  static void allocate(underlying_type<K> *&dir, K *&p, const int &n, const unsigned short extra = 0, const unsigned short it = 1, const unsigned short mu = 1)
-  {
-    if (extra == 0) {
-      dir = new underlying_type<K>[3 * static_cast<std::size_t>(mu)];
-      p   = new K[std::max<std::size_t>(1, 4 * static_cast<std::size_t>(n)) * mu];
-    } else {
-      dir = new underlying_type<K>[(3 + 2 * it) * static_cast<std::size_t>(mu)];
-      p   = new K[std::max<std::size_t>(1, (4 + 2 * it) * static_cast<std::size_t>(n)) * mu];
-    }
-  }
   /* Function: updateSol
          *
          *  Updates a solution vector after convergence of <Iterative method::GMRES>.
@@ -294,9 +272,10 @@ private:
     return addSol<excluded>(A, variant, n, x, std::distance(h[0], h[1]) / std::abs(deflated), s, v, hasConverged, mu, work, deflated);
   }
   template <class K>
-  static void computeMin(const K *const *const h, K *const s, const short *const hasConverged, const int &mu, const int &deflated = -1, const int &shift = 0)
+  static void computeMin(const K *const *const h, K *const s, const short *const hasConverged, const int &mu, const int &deflated = -1, const int &shift = 0,
+                         const int leadingDimension = 0)
   {
-    int ldh = std::distance(h[0], h[1]) / std::abs(deflated);
+    int ldh = leadingDimension ? leadingDimension : std::distance(h[0], h[1]) / std::abs(deflated);
     if (deflated != -1) {
       int dim = std::abs(*hasConverged) - deflated * shift;
       int info;
@@ -514,6 +493,197 @@ private:
           else norm[nu] += (d ? d[i] : underlying_type<K>(1.0)) * HPDDM::norm(work[nu * n + i]);
         }
       }
+    }
+    return 0;
+  }
+  template <bool excluded, class Operator, class K>
+  struct KrylovOperations {
+    std::unique_ptr<K[]> vectors;
+    std::vector<K>       qrWork;
+    int                  allocate(K *&ptr, const std::size_t count)
+    {
+      vectors.reset(new K[count]);
+      ptr = vectors.get();
+      return 0;
+    }
+    int release(K *&ptr)
+    {
+      vectors.reset();
+      ptr = nullptr;
+      return 0;
+    }
+    int initializeNorm(const Operator &A, const char variant, const K *const b, K *const x, K *const v, const int n, K *const work,
+                       underlying_type<K> *const norm, const unsigned short mu, bool &allocate) const
+    {
+      return IterativeMethod::initializeNorm<excluded>(A, variant, b, x, v, n, work, norm, mu, 1, allocate);
+    }
+    int copy(const int n, const K *const x, K *const y) const
+    {
+      std::copy_n(x, n, y);
+      return 0;
+    }
+    int realDot(const int n, const K *const x, const K *const y, underlying_type<K> *const dots, const int mu, const underlying_type<K> *const d) const
+    {
+      for (int nu = 0; nu < mu; ++nu) {
+        if (excluded || !n) dots[nu] = underlying_type<K>();
+        else if (d) {
+          K sum = K();
+          for (int j = 0; j < n; ++j) sum += d[j] * Wrapper<K>::conj(x[nu * n + j]) * y[nu * n + j];
+          dots[nu] = HPDDM::real(sum);
+        } else dots[nu] = HPDDM::real(Blas<K>::dot(&n, x + nu * n, &i_1, y + nu * n, &i_1));
+      }
+      return 0;
+    }
+    int realDots(const int n, const K *const x, const K *const basis, underlying_type<K> *const dots, const int mu, const int k,
+                 const underlying_type<K> *const d) const
+    {
+      for (int j = 0; j < k; ++j) HPDDM_CALL(realDot(n, x, basis + static_cast<std::size_t>(j) * n * mu, dots + static_cast<std::size_t>(j) * mu, mu, d));
+      return 0;
+    }
+    template <class Bool>
+    int zeroLocked(const int n, const int mu, K *const r, K *const p, const Bool *const locked) const
+    {
+      for (int nu = 0; nu < mu; ++nu)
+        if (locked[nu]) {
+          HPDDM_CALL(zero(n, r + nu * n));
+          HPDDM_CALL(zero(n, p + nu * n));
+        }
+      return 0;
+    }
+    int updateCGSolution(const int n, const int mu, const underlying_type<K> *const alpha, const K *const p, const K *const ap, K *const x, K *const r) const
+    {
+      for (int nu = 0; nu < mu; ++nu)
+        if (alpha[nu] != underlying_type<K>()) {
+          HPDDM_CALL(axpby(n, K(alpha[nu]), p + nu * n, K(1), x + nu * n));
+          HPDDM_CALL(axpby(n, K(-alpha[nu]), ap + nu * n, K(1), r + nu * n));
+        }
+      return 0;
+    }
+    int updateCGDirection(const int n, const int mu, const K *const z, const K *const basis, const int k, const underlying_type<K> *const beta,
+                          K *const p) const
+    {
+      if (!excluded && n) {
+        if (p == basis) {
+          for (int nu = 0; nu < mu; ++nu) HPDDM_CALL(axpby(n, K(1), z + nu * n, K(beta[nu]), p + nu * n));
+        } else {
+          HPDDM_CALL(copy(n * mu, z, p));
+          for (int nu = 0; nu < mu; ++nu)
+            for (int j = 0; j < k; ++j) {
+              const auto a = beta[static_cast<std::size_t>(j) * mu + nu];
+              if (a != underlying_type<K>()) HPDDM_CALL(axpby(n, K(a), basis + (static_cast<std::size_t>(j) * mu + nu) * n, K(1), p + nu * n));
+            }
+        }
+      }
+      return 0;
+    }
+    int gram(const int n, const int nx, const int ny, const K *const x, const K *const y, K *const h, const underlying_type<K> *const d, K *const work) const
+    {
+      if (!excluded && n) {
+        if (d) Wrapper<K>::diag(n, d, y, work, ny);
+        Blas<K>::gemm(&(Wrapper<K>::transc), "N", &nx, &ny, &n, &(Wrapper<K>::d_1), x, &n, d ? work : y, &n, &(Wrapper<K>::d_0), h, &nx);
+      } else std::fill_n(h, nx * ny, K());
+      return 0;
+    }
+    int blockAdd(const int n, const int nx, const int ny, const K alpha, const K *const x, const K *const h, K *const y) const
+    {
+      if (!excluded && n) Blas<K>::gemm("N", "N", &n, &ny, &nx, &alpha, x, &n, h, &nx, &(Wrapper<K>::d_1), y, &n);
+      return 0;
+    }
+    int factorQR(const char id, const int n, const int mu, K *const q, K *const r, const underlying_type<K> *const d, K *work, const MPI_Comm &comm, int &rank,
+                 int *const piv = nullptr, const underlying_type<K> tol = 0)
+    {
+      /* Even a rank with no vector entries participates in the small dense QR. */
+      const std::size_t needed = piv ? 2 * static_cast<std::size_t>(mu) : (id == HPDDM_QR_CHOLQR ? 0 : static_cast<std::size_t>(mu) * mu + (d ? n : 0));
+      if (needed > static_cast<std::size_t>(n) * mu) {
+        qrWork.resize(needed);
+        work = qrWork.data();
+      }
+      if (piv) IterativeMethod::RRQR<excluded>(id, n, mu, q, r, tol, rank, piv, d, work, comm);
+      else rank = IterativeMethod::QR<excluded>(id, n, mu, q, r, mu, d, work, comm);
+      return 0;
+    }
+    int permute(const bool forward, const int n, const int mu, K *const x, int *const piv, K *) const
+    {
+      if (n) Lapack<K>::lapmt(forward ? &i_1 : &i_0, &n, &mu, x, &n, piv);
+      return 0;
+    }
+    int isZero(const int n, const K *const x, const MPI_Comm &comm, bool &zero) const
+    {
+      zero = IterativeMethod::isZero(x, n, comm);
+      return 0;
+    }
+    int axpby(const int n, const K alpha, const K *const x, const K beta, K *const y) const
+    {
+      Blas<K>::axpby(n, alpha, x, 1, beta, y, 1);
+      return 0;
+    }
+    int normSquared(const int n, const K *const x, underlying_type<K> *const norm, const int mu, const underlying_type<K> *const d) const
+    {
+      if (excluded || !n) std::fill_n(norm, mu, underlying_type<K>());
+      else if (d)
+        for (unsigned short nu = 0; nu < mu; ++nu) {
+          norm[nu] = underlying_type<K>();
+          for (int j = 0; j < n; ++j) norm[nu] += d[j] * HPDDM::norm(x[nu * n + j]);
+        }
+      else
+        for (unsigned short nu = 0; nu < mu; ++nu) norm[nu] = HPDDM::real(Blas<K>::dot(&n, x + nu * n, &i_1, x + nu * n, &i_1));
+      return 0;
+    }
+    int scale(const int n, const K alpha, K *const x) const
+    {
+      Blas<K>::scal(&n, &alpha, x, &i_1);
+      return 0;
+    }
+    int zero(const int n, K *const x) const
+    {
+      std::fill_n(x, n, K());
+      return 0;
+    }
+    int clearLocked(int n, int mu, short active, const short *dimensions, K *v) const
+    {
+      for (int nu = 0; nu < mu; ++nu)
+        if (dimensions[nu] != active) HPDDM_CALL(zero(n, v + static_cast<std::size_t>(nu) * n));
+      return 0;
+    }
+    int startCycle(int n, int mu, const K *s, short active, const short *dimensions, K *v) const
+    {
+      for (int nu = 0; nu < mu; ++nu) {
+        K *const column = v + static_cast<std::size_t>(nu) * n;
+        if (HPDDM_PETSC && dimensions[nu] != active) HPDDM_CALL(zero(n, column));
+        else if (HPDDM::abs(s[nu]) > underlying_type<K>()) HPDDM_CALL(scale(n, K(1.0) / s[nu], column));
+      }
+      return 0;
+    }
+    int orthogonalization(const char id, const int n, const int k, const int mu, const K *const B, K *const v, K *const H, const underlying_type<K> *const d,
+                          K *const work, const MPI_Comm &comm) const
+    {
+      IterativeMethod::orthogonalization<excluded>(id, n, k, mu, B, v, H, d, work, comm);
+      return 0;
+    }
+    int arnoldi(const char id, const unsigned short m, K *const *const H, K *const *const v, K *const s, underlying_type<K> *const sn, const int n, const int i,
+                const int mu, const underlying_type<K> *const d, K *const work, const MPI_Comm &comm, const short *const hasConverged = nullptr) const
+    {
+      return IterativeMethod::Arnoldi<excluded>(id, m, H, v, s, sn, n, i, mu, d, work, comm, *this, hasConverged);
+    }
+    int updateSolution(const Operator &A, const char variant, const int n, K *const x, const int ldh, K *const *const H, K *const s, K *const *const v,
+                       const short *const hasConverged, const int mu, K *const work) const
+    {
+      if (!excluded) IterativeMethod::computeMin(H, s, hasConverged, mu, -1, 0, ldh);
+      return IterativeMethod::addSol<excluded>(A, variant, n, x, ldh, s, v, hasConverged, mu, work);
+    }
+  };
+  template <class K, class Operations>
+  static int blockResidual(const int n, const int mu, const int enlargement, const K *const z, const underlying_type<K> *const d, K *const work,
+                           underlying_type<K> *const squared, K *const out, Operations &ops)
+  {
+    if (enlargement <= 1) {
+      HPDDM_CALL(ops.normSquared(n, z, squared, mu, d));
+      for (int nu = 0; nu < mu; ++nu) out[nu] = squared[nu];
+    } else {
+      HPDDM_CALL(ops.copy(n, z, work));
+      for (int nu = 1; nu < enlargement; ++nu) HPDDM_CALL(ops.axpby(n, K(1), z + nu * n, K(1), work));
+      HPDDM_CALL(ops.normSquared(n, work, squared, 1, d));
+      out[0] = squared[0];
     }
     return 0;
   }
@@ -736,6 +906,60 @@ private:
     }
     return rank;
   }
+  template <class K>
+  static void ArnoldiRotations(const unsigned short m, K *const *const H, K *const s, underlying_type<K> *const sn, const int i, const int mu,
+                               K *const *const save = nullptr, const unsigned short shift = 0, const short *const hasConverged = nullptr)
+  {
+    if (save) Wrapper<K>::template omatcopy<'T'>(i + 2 - shift, mu, H[i] + shift * mu, mu, save[i - shift], m + 1);
+    for (unsigned short k = shift; k < i; ++k) {
+      for (unsigned short nu = 0; nu < mu; ++nu) {
+        if (hasConverged && hasConverged[nu] != -m) continue;
+        K gamma                 = Wrapper<K>::conj(H[k][(m + 1) * nu + k + 1]) * H[i][k * mu + nu] + sn[k * mu + nu] * H[i][(k + 1) * mu + nu];
+        H[i][(k + 1) * mu + nu] = -sn[k * mu + nu] * H[i][k * mu + nu] + H[k][(m + 1) * nu + k + 1] * H[i][(k + 1) * mu + nu];
+        H[i][k * mu + nu]       = gamma;
+      }
+    }
+    for (unsigned short nu = 0; nu < mu; ++nu) {
+      if (hasConverged && hasConverged[nu] != -m) continue;
+      const int          tmp      = 2;
+      underlying_type<K> delta    = Blas<K>::nrm2(&tmp, H[i] + i * mu + nu, &mu);
+      const bool         inactive = delta == underlying_type<K>() && s[i * mu + nu] == K();
+      sn[i * mu + nu]             = inactive ? underlying_type<K>() : HPDDM::real(H[i][(i + 1) * mu + nu]) / delta;
+      H[i][(i + 1) * mu + nu]     = inactive ? K(1.0) : H[i][i * mu + nu] / delta;
+      H[i][i * mu + nu]           = delta;
+      s[(i + 1) * mu + nu]        = -sn[i * mu + nu] * s[i * mu + nu];
+      s[i * mu + nu] *= Wrapper<K>::conj(H[i][(i + 1) * mu + nu]);
+    }
+    if (mu > 1) Wrapper<K>::template imatcopy<'T'>(i + 2, mu, H[i], mu, m + 1);
+  }
+  template <bool excluded, class K, class Operations>
+  static int Arnoldi(const char id, const unsigned short m, K *const *const H, K *const *const v, K *const s, underlying_type<K> *const sn, const int n,
+                     const int i, const int mu, const underlying_type<K> *const d, K *const work, const MPI_Comm &comm, Operations &ops,
+                     const short *const hasConverged = nullptr)
+  {
+    if (hasConverged)
+      for (unsigned short nu = 0; nu < mu; ++nu)
+        if (hasConverged[nu] != -m) HPDDM_CALL(ops.zero(n, v[i + 1] + nu * n));
+#if defined(PETSC_PCHPDDM_MAXLEVELS) && defined(PETSC_USE_LOG)
+    PetscCall(PetscLogEventBegin(KSP_Orthogonalization, nullptr, nullptr, nullptr, nullptr));
+#endif
+    HPDDM_CALL(ops.orthogonalization(id & 3, n, i + 1, mu, *v, v[i + 1], H[i], d, work, comm));
+    HPDDM_CALL(ops.normSquared(n, v[i + 1], sn + i * mu, mu, d));
+    ignore(MPI_Allreduce(MPI_IN_PLACE, sn + i * mu, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
+    for (unsigned short nu = 0; nu < mu; ++nu) {
+      if (hasConverged && hasConverged[nu] != -m) continue;
+      H[i][(i + 1) * mu + nu] = HPDDM::sqrt(sn[i * mu + nu]);
+      if (!excluded && i < m - 1) {
+        if (hasConverged && HPDDM::abs(H[i][(i + 1) * mu + nu]) == underlying_type<K>()) HPDDM_CALL(ops.zero(n, v[i + 1] + nu * n));
+        else if (HPDDM::abs(H[i][(i + 1) * mu + nu]) > underlying_type<K>()) HPDDM_CALL(ops.scale(n, K(1.0) / H[i][(i + 1) * mu + nu], v[i + 1] + nu * n));
+      }
+    }
+    ArnoldiRotations<K>(m, H, s, sn, i, mu, nullptr, 0, hasConverged);
+#if defined(PETSC_PCHPDDM_MAXLEVELS) && defined(PETSC_USE_LOG)
+    PetscCall(PetscLogEventEnd(KSP_Orthogonalization, nullptr, nullptr, nullptr, nullptr));
+#endif
+    return 0;
+  }
   /* Function: Arnoldi
          *  Computes one iteration of the Arnoldi method for generating one basis vector of a Krylov space.
          *  If hasConverged is provided, the columns nu with hasConverged[nu] != -m are locked. */
@@ -768,30 +992,7 @@ private:
         else std::for_each(v[i + 1] + nu * n, v[i + 1] + (nu + 1) * n, [&](K &y) { y /= H[i][(i + 1) * mu + nu]; });
       }
     }
-    if (save) Wrapper<K>::template omatcopy<'T'>(i + 2 - shift, mu, H[i] + shift * mu, mu, save[i - shift], m + 1);
-    for (unsigned short k = shift; k < i; ++k) {
-      for (unsigned short nu = 0; nu < mu; ++nu) {
-        K gamma;
-
-        if (hasConverged && hasConverged[nu] != -m) continue;
-        gamma                   = Wrapper<K>::conj(H[k][(m + 1) * nu + k + 1]) * H[i][k * mu + nu] + sn[k * mu + nu] * H[i][(k + 1) * mu + nu];
-        H[i][(k + 1) * mu + nu] = -sn[k * mu + nu] * H[i][k * mu + nu] + H[k][(m + 1) * nu + k + 1] * H[i][(k + 1) * mu + nu];
-        H[i][k * mu + nu]       = gamma;
-      }
-    }
-    for (unsigned short nu = 0; nu < mu; ++nu) {
-      const int          tmp = 2;
-      underlying_type<K> delta;
-
-      if (hasConverged && hasConverged[nu] != -m) continue;
-      delta                   = Blas<K>::nrm2(&tmp, H[i] + i * mu + nu, &mu);
-      sn[i * mu + nu]         = HPDDM::real(H[i][(i + 1) * mu + nu]) / delta;
-      H[i][(i + 1) * mu + nu] = H[i][i * mu + nu] / delta;
-      H[i][i * mu + nu]       = delta;
-      s[(i + 1) * mu + nu]    = -sn[i * mu + nu] * s[i * mu + nu];
-      s[i * mu + nu] *= Wrapper<K>::conj(H[i][(i + 1) * mu + nu]);
-    }
-    if (mu > 1) Wrapper<K>::template imatcopy<'T'>(i + 2, mu, H[i], mu, m + 1);
+    ArnoldiRotations(m, H, s, sn, i, mu, save, shift, hasConverged);
 #if defined(PETSC_PCHPDDM_MAXLEVELS) && defined(PETSC_USE_LOG)
     PetscCallContinue(PetscLogEventEnd(KSP_Orthogonalization, nullptr, nullptr, nullptr, nullptr));
 #endif
@@ -1061,6 +1262,8 @@ public:
          *    comm           - Global MPI communicator. */
   template <bool, class Operator, class K>
   static int GMRES(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &comm);
+  template <bool, class Operator, class K, class Operations>
+  static int GMRES(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &comm, Operations &ops);
   template <bool, class Operator, class K>
   static int BGMRES(const Operator &, const K *const, K *const, const int &, const MPI_Comm &);
   template <bool, class Operator, class K>
@@ -1082,10 +1285,16 @@ public:
          *    comm           - Global MPI communicator. */
   template <bool, class Operator, class K>
   static int CG(const Operator &A, const K *const b, K *const x, const int &, const MPI_Comm &comm);
+  template <bool, class Operator, class K, class Operations>
+  static int CG(const Operator &A, const K *const b, K *const x, const int &, const MPI_Comm &comm, Operations &ops);
   template <bool, class Operator, class K>
   static int BCG(const Operator &, const K *const, K *const, const int &, const MPI_Comm &);
+  template <bool, class Operator, class K, class Operations>
+  static int BCG(const Operator &, const K *const, K *const, const int &, const MPI_Comm &, Operations &ops);
   template <bool, class Operator, class K>
   static int BFBCG(const Operator &, const K *const, K *const, const int &, const MPI_Comm &);
+  template <bool, class Operator, class K, class Operations>
+  static int BFBCG(const Operator &, const K *const, K *const, const int &, const MPI_Comm &, Operations &ops);
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)
   template <bool excluded, class Operator, class K>
   static int Richardson(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &)
@@ -1159,8 +1368,13 @@ public:
   unsigned short k      = opt.val<unsigned short>(prefix + "enlarge_krylov_subspace", 0);
   const char     method = opt.val<char>(prefix + "krylov_method");
   #else
-    unsigned short k = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl[reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl[0] != HPDDM_KRYLOV_METHOD_BFBCG];
-    char           method = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl[0];
+    auto *const           data        = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data);
+    const char            method      = data->cntl[0];
+    unsigned short *const enlargement = method == HPDDM_KRYLOV_METHOD_BFBCG
+                                        ? data->scntl
+                                        : (method == HPDDM_KRYLOV_METHOD_BGMRES || method == HPDDM_KRYLOV_METHOD_BGCRODR ? data->scntl + 1 : nullptr);
+    const unsigned short  requested   = enlargement ? *enlargement : 0;
+    unsigned short        k           = requested;
   #endif
   K *sx = nullptr;
   K *sb = nullptr;
@@ -1173,6 +1387,10 @@ public:
   std::unique_ptr<K[]> sbStorage(sb != b ? sb : nullptr);
   std::unique_ptr<K[]> sxStorage(sx != x ? sx : nullptr);
   int                  it;
+  #if defined(PETSC_PCHPDDM_MAXLEVELS)
+  /* Preprocessing can reduce the requested enlargement, in particular when the input is already a block. */
+  if (enlargement) *enlargement = k;
+  #endif
   switch (method) {
   case HPDDM_KRYLOV_METHOD_NONE: {
     const bool allocate = A.template start<excluded>(sb, sx, k * mu);
@@ -1215,6 +1433,9 @@ public:
   default:
     it = GMRES<excluded>(A, sb, sx, k * mu, comm);
   }
+  #if defined(PETSC_PCHPDDM_MAXLEVELS)
+  if (enlargement) *enlargement = requested;
+  #endif
   HPDDM_CALL(it);
   if (HPDDM_IT(it, A) >= 0) {
     postprocess<excluded>(A, b, sb, x, sx, k);
