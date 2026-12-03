@@ -27,7 +27,9 @@
 #define HPDDM_CONCAT(NAME) "" HPDDM_PREFIX #NAME ""
 
 #include <stdlib.h>
+#include <cstdint>
 #include <cstring>
+#include <new>
 #include <stdexcept>
 #include <stack>
 #ifndef HPDDM_NO_REGEX
@@ -401,7 +403,10 @@ public:
 template <class K>
 class OptionsPrefix {
 private:
-  K *storage_{};
+  struct alignas(std::max_align_t) Header {
+    unsigned short mu, k;
+  };
+  unsigned char *storage_{};
 #if !HPDDM_PETSC
 protected:
   char *prefix_{};
@@ -410,8 +415,7 @@ public:
   OptionsPrefix() = default;
   ~OptionsPrefix()
   {
-    delete[] storage_;
-    storage_ = nullptr;
+    destroy<false>();
 #if !HPDDM_PETSC
     delete[] prefix_;
     prefix_ = nullptr;
@@ -451,20 +455,22 @@ public:
   bool recycling() const { return storage_ != nullptr; }
   K   *allocate(int n, unsigned short mu, unsigned short k)
   {
-    delete[] storage_;
-    storage_           = new K[2 * mu * k * n + 1 + ((2 * sizeof(unsigned short) - 1) / sizeof(K))];
-    unsigned short *pt = reinterpret_cast<unsigned short *>(storage_);
-    pt[0]              = mu;
-    pt[1]              = k;
-    return storage_ + 1 + ((2 * sizeof(unsigned short) - 1) / sizeof(K));
+    static_assert(std::is_trivially_destructible<K>::value, "Recycle storage requires a trivially destructible scalar");
+    const std::uintmax_t count = static_cast<std::uintmax_t>(2) * mu * k * n;
+    if (n < 0 || count > (std::numeric_limits<std::size_t>::max() - sizeof(Header)) / sizeof(K)) throw std::bad_array_new_length();
+    const std::size_t                size = static_cast<std::size_t>(count);
+    std::unique_ptr<unsigned char[]> next(new unsigned char[sizeof(Header) + size * sizeof(K)]);
+    new (next.get()) Header{mu, k};
+    K *data = ::new (next.get() + sizeof(Header)) K[size];
+    destroy<false>();
+    storage_ = next.release();
+    return data;
   }
-  K                                        *storage() const { return storage_ ? storage_ + 1 + ((2 * sizeof(unsigned short) - 1) / sizeof(K)) : nullptr; }
+  K                                        *storage() const { return storage_ ? reinterpret_cast<K *>(storage_ + sizeof(Header)) : nullptr; }
   std::pair<unsigned short, unsigned short> k() const
   {
-    if (storage_) {
-      unsigned short *pt = reinterpret_cast<unsigned short *>(storage_);
-      return {pt[0], pt[1]};
-    } else return {0, 0};
+    if (const Header *header = reinterpret_cast<const Header *>(storage_)) return {header->mu, header->k};
+    return {0, 0};
   }
 };
 } // namespace HPDDM

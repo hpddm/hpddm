@@ -571,6 +571,14 @@ private:
       }
     }
   }
+  template <class K, class Operator>
+  static K *allocate(const Operator &A, const int n, const int mu, const int k)
+  {
+    using S                   = std::remove_pointer_t<decltype(A.storage())>;
+    const std::uintmax_t rows = (static_cast<std::uintmax_t>(n) * sizeof(K) + sizeof(S) - 1) / sizeof(S);
+    if (n < 0 || rows > std::numeric_limits<int>::max()) throw std::bad_array_new_length();
+    return reinterpret_cast<K *>(const_cast<Operator &>(A).allocate(static_cast<int>(rows), mu, k));
+  }
   template <bool excluded, class K>
   static void blockOrthogonalization(const char id, const int n, const int k, const int mu, const K *const B, K *const v, K *const H, const int ldh,
                                      const underlying_type<K> *const d, K *const work, const MPI_Comm &comm)

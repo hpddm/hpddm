@@ -41,12 +41,10 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
   unsigned short     j, m[2];
   char               id[5];
   options<4>(A, &tol, &k, m, id);
-  constexpr unsigned short factor = 1;
 #else
-  int                  k      = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->icntl[0];
-  unsigned short      *m      = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl;
-  char                *id     = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl;
-  const unsigned short factor = (reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->precision > PETSC_SCALAR_PRECISION ? 2 : 1);
+  int             k  = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->icntl[0];
+  unsigned short *m  = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl;
+  char           *id = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl;
 #endif
   if (k <= 0) {
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)
@@ -67,14 +65,12 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
     const std::pair<unsigned short, unsigned short> storage = A.k();
     k                                                       = storage.second;
     if (storage.first != mu) {
-      using S                 = std::remove_pointer_t<decltype(A.storage())>;
       const std::size_t    ld = static_cast<std::size_t>(storage.first) * n, rows = 2 * static_cast<std::size_t>(k), size = rows * ldv;
       std::unique_ptr<K[]> work(new K[size]);
       for (std::size_t i = 0; i < rows; ++i)
         for (unsigned short nu = 0; nu < mu; ++nu)
           std::copy_n(U + static_cast<std::ptrdiff_t>(nu % storage.first) * n + i * ld, n, work.get() + static_cast<std::ptrdiff_t>(nu) * n + i * ldv);
-      U = reinterpret_cast<K *>(
-        const_cast<Operator &>(A).allocate(static_cast<int>((static_cast<std::size_t>(n) * sizeof(K) + sizeof(S) - 1) / sizeof(S)), mu, k));
+      U = IterativeMethod::allocate<K>(A, n, mu, k);
       std::copy_n(work.get(), size, U);
     }
     C = U + k * ldv;
@@ -301,7 +297,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
         }));
 #endif
         if (HPDDM_IT(j, A) < k || dim < k) k = dim;
-        U = reinterpret_cast<K *>(const_cast<Operator &>(A).allocate(factor * n, mu, k));
+        U = IterativeMethod::allocate<K>(A, n, mu, k);
         C = U + k * ldv;
         if (!excluded && n) {
           std::fill_n(s, dim * mu, K());
@@ -775,7 +771,7 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
         info    = dim / deflated;
         int dim = info;
         if (dim < k) k = dim;
-        U = reinterpret_cast<K *>(const_cast<Operator &>(A).allocate(n, deflated, k));
+        U = IterativeMethod::allocate<K>(A, n, deflated, k);
         C = U + k * ldv;
         if (!excluded && n) {
           std::fill_n(s, deflated * ldh, K());
