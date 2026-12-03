@@ -226,32 +226,80 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
   const underlying_type<K> *const d        = reinterpret_cast<const underlying_type<K> *>(A.getScaling());
   bool                            allocate = A.template start<excluded>(b, x, mu);
   HPDDM_CALL(computeResidual<excluded>(A, HPDDM_VARIANT_RIGHT, b, x, r, n, mu, z, ops, HPDDM_GUESS_ZERO(A)));
-  HPDDM_CALL(A.template apply<excluded>(r, p, mu, z));
-  HPDDM_CALL(ops.gram(n, mu, mu, r, p, rho, d, trash));
+  HPDDM_CALL(A.template apply<excluded>(r, z, mu, trash));
+  HPDDM_CALL(ops.gram(n, mu, mu, r, z, rho, d, trash));
   for (unsigned short nu = 1; nu < mu; ++nu) std::copy_n(rho + nu * mu, nu + 1, rho + (nu * (nu + 1)) / 2);
   ignore(MPI_Allreduce(MPI_IN_PLACE, rho, (mu * (mu + 1)) / 2, Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
   for (unsigned short nu = mu; nu > 0; --nu) std::copy_backward(rho + (nu * (nu - 1)) / 2, rho + (nu * (nu + 1)) / 2, rho + nu * mu - (mu - nu));
   for (unsigned short i = 0; i < mu; ++i)
     for (unsigned short j = 0; j < i; ++j) rho[i + j * mu] = Wrapper<K>::conj(rho[j + i * mu]);
   std::copy_n(rho, mu * mu, rho + mu * mu);
-  int info = -1;
-  for (unsigned short i = 0; i < mu && info == -1; ++i)
-    if (rho[i * (width + 1)] != K()) info = 0;
-  if (info == 0) HPDDM_CALL(factorQR(id[1], n, mu, p, gamma, d, trash, comm, ops, info));
-  if (info != mu) {
+  std::unique_ptr<int[]>   piv;
+  std::unique_ptr<K[]>     pcWork;
+  int                      rank    = 0, info;
+  const underlying_type<K> rankTol = HPDDM::sqrt(mu * std::numeric_limits<underlying_type<K>>::epsilon());
+  // Preserve the unnormalized candidate in z in case the requested QR loses rank.
+  const auto factor = [&]() -> int {
+    for (;;) {
+      HPDDM_CALL(ops.copy(dim, z, p));
+      HPDDM_CALL(factorQR(id[1], n, mu, p, gamma, d, trash, comm, ops, rank, piv.get(), rankTol));
+      if (piv || rank == mu) {
+        const int k       = rank;
+        bool      refined = false;
+        for (int j = 0; j < rank; ++j) {
+          const int                length   = j + 1;
+          const underlying_type<K> column   = Blas<K>::nrm2(&length, gamma + j * mu, &i_1);
+          underlying_type<K>       diagonal = HPDDM::abs(gamma[j * (width + 1)]);
+          if (!refined && (piv || id[1] == HPDDM_QR_CHOLQR) && diagonal <= HPDDM::sqrt(rankTol) * column) {
+            // A rounded Gram matrix can admit a spurious Cholesky pivot. The QR factor of Q R has diagonal Sjj Rjj for S = chol(Q^H D Q).
+            HPDDM_CALL(ops.gram(n, k, k, p, p, rhs, d, trash));
+            ignore(MPI_Allreduce(MPI_IN_PLACE, rhs, k * k, Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
+            Lapack<K>::potrf("U", &k, rhs, &k, &info);
+            if (info > 0) rank = info - 1;
+            if (j >= rank) break;
+            refined = true;
+          }
+          if (refined) diagonal *= HPDDM::abs(rhs[static_cast<std::size_t>(j) * (k + 1)]);
+          if (!(diagonal > rankTol * column)) {
+            rank = j;
+            break;
+          }
+        }
+        if (piv || rank == mu) return 0;
+      }
+      piv.reset(new int[mu]);
+#if !defined(PETSC_PCHPDDM_MAXLEVELS)
+      // A standalone Schwarz correction can overwrite its input when it receives null workspace.
+      pcWork.reset(new K[std::max(dim, 1)]);
+#endif
+    }
+  };
+  const int                 nres    = m[0] <= 1 ? mu : 1;
+  K *const                  scratch = gamma + mu * mu;
+  underlying_type<K> *const norm    = reinterpret_cast<underlying_type<K> *>(scratch + mu);
+  for (int j = 0; j < mu; ++j)
+    if (rho[j * (width + 1)] != K()) {
+      HPDDM_CALL(factor());
+      break;
+    }
+  if (!rank) {
     A.end(allocate);
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
-    A.ksp_->reason = (info != -1 ? KSP_DIVERGED_BREAKDOWN : KSP_CONVERGED_HAPPY_BREAKDOWN);
+    bool zero;
+    HPDDM_CALL(ops.isZero(dim, r, comm, zero));
+    A.ksp_->reason = zero ? KSP_CONVERGED_HAPPY_BREAKDOWN : KSP_DIVERGED_BREAKDOWN;
 #endif
     return HPDDM_RET(CG<excluded>(A, b, x, mu, comm));
   }
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)
   diagonal<3>(id[0], gamma, mu);
 #endif
-  const int                 nres    = m[0] <= 1 ? mu : 1;
-  K *const                  scratch = gamma + mu * mu;
-  underlying_type<K> *const norm    = reinterpret_cast<underlying_type<K> *>(scratch + mu);
-  if (m[0] <= 1)
+  if (piv) {
+    // The triangular factor is pivoted and truncated, but all RHS norms remain in their original order.
+    HPDDM_CALL(blockResidual(n, mu, m[0], z, d, trash, norm, scratch, ops));
+    ignore(MPI_Allreduce(MPI_IN_PLACE, scratch, nres, Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
+    for (int j = 0; j < nres; ++j) norm[j] = HPDDM::sqrt(HPDDM::real(scratch[j]));
+  } else if (m[0] <= 1)
     for (unsigned short nu = 0; nu < mu; ++nu) norm[nu] = Blas<K>::nrm2(&(info = nu + 1), gamma + mu * nu, &i_1);
   else {
     std::fill_n(scratch, m[0], K());
@@ -259,7 +307,7 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
     *norm = Blas<K>::nrm2(&(info = m[0]), scratch, &i_1);
   }
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
-  A.ksp_->rnorm = static_cast<PetscReal>(*std::max_element(norm, norm + nres));
+  A.ksp_->rnorm = static_cast<PetscReal>(*std::max_element(norm, norm + (m[0] <= 1 ? mu : 1)));
   PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
   PetscCall(KSPMonitor(A.ksp_, 0, A.ksp_->rnorm));
   PetscCall((*A.ksp_->converged)(A.ksp_, 0, A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));
@@ -270,12 +318,16 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
 #endif
   HPDDM_IT(i, A) = 1;
   while (HPDDM_IT(i, A) <= HPDDM_MAX_IT(m[1], A)) {
-    if (!excluded) HPDDM_CALL(A.GMV(p, z, mu));
-    Blas<K>::trsm("L", "U", &(Wrapper<K>::transc), "N", &mu, &mu, &(Wrapper<K>::d_1), gamma, &mu, rho + mu * mu, &mu);
-    HPDDM_CALL(ops.gram(n, mu, mu, p, z, rhs, d, trash));
-    for (int nu = 1; nu < mu; ++nu) std::copy_n(rhs + nu * mu, nu + 1, rhs + (nu * (nu + 1)) / 2);
-    ignore(MPI_Allreduce(MPI_IN_PLACE, rhs, (mu * (mu + 1)) / 2, Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
-    Lapack<K>::ppsv("U", &mu, &mu, rhs, rho + mu * mu, &mu, &info);
+    const int packed = rank * (rank + 1) / 2;
+    K *const ap = piv ? trash : z, *const work = piv ? z : trash;
+    K *const alpha = piv ? rhs + packed : rho + mu * mu;
+    if (!excluded) HPDDM_CALL(A.GMV(p, ap, rank));
+    if (!piv) Blas<K>::trsm("L", "U", &(Wrapper<K>::transc), "N", &mu, &mu, &(Wrapper<K>::d_1), gamma, &mu, alpha, &mu);
+    HPDDM_CALL(ops.gram(n, rank, rank, p, ap, rhs, d, work));
+    for (int nu = 1; nu < rank; ++nu) std::copy_n(rhs + nu * rank, nu + 1, rhs + (nu * (nu + 1)) / 2);
+    if (piv) HPDDM_CALL(ops.gram(n, rank, mu, p, r, alpha, d, work));
+    ignore(MPI_Allreduce(MPI_IN_PLACE, rhs, packed + (piv ? rank * mu : 0), Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
+    Lapack<K>::ppsv("U", &rank, &mu, rhs, alpha, &rank, &info);
     if (info) {
       A.end(allocate);
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
@@ -283,18 +335,25 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
 #endif
       return HPDDM_RET(CG<excluded>(A, b, x, mu, comm));
     }
-    HPDDM_CALL(ops.blockAdd(n, mu, mu, K(1), p, rho + mu * mu, x));
-    HPDDM_CALL(ops.blockAdd(n, mu, mu, K(-1), z, rho + mu * mu, r));
-    HPDDM_CALL(A.template apply<excluded>(r, z, mu, trash));
-    HPDDM_CALL(ops.gram(n, mu, mu, r, z, rhs, d, trash));
-    for (int nu = 1; nu < mu; ++nu) std::copy_n(rhs + nu * mu, nu + 1, rhs + (nu * (nu + 1)) / 2);
-    K *const res = rhs - nres;
+    HPDDM_CALL(ops.blockAdd(n, rank, mu, K(1), p, alpha, x));
+    HPDDM_CALL(ops.blockAdd(n, rank, mu, K(-1), ap, alpha, r));
+    HPDDM_CALL(A.template apply<excluded>(r, z, mu, piv ? pcWork.get() : trash));
+    K *const res = piv ? rho + mu - nres : rhs - nres;
+    if (piv) {
+      // AP is no longer needed after (AP)^H D Z. Weight AP in place and transpose the small Gram matrix.
+      HPDDM_CALL(ops.gram(n, mu, rank, z, ap, alpha, d, trash));
+      for (int j = 0; j < mu; ++j)
+        for (int k = 0; k < rank; ++k) rho[mu + k + j * rank] = Wrapper<K>::conj(alpha[j + k * mu]);
+    } else {
+      HPDDM_CALL(ops.gram(n, mu, mu, r, z, rhs, d, trash));
+      for (int nu = 1; nu < mu; ++nu) std::copy_n(rhs + nu * mu, nu + 1, rhs + (nu * (nu + 1)) / 2);
+    }
     HPDDM_CALL(blockResidual(n, mu, m[0], z, d, trash, reinterpret_cast<underlying_type<K> *>(scratch), res, ops));
-    ignore(MPI_Allreduce(MPI_IN_PLACE, res, nres + (mu * (mu + 1)) / 2, Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
+    ignore(MPI_Allreduce(MPI_IN_PLACE, res, nres + (piv ? rank * mu : packed), Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
     bool converged = (mu == checkBlockConvergence<3>(id[0], HPDDM_IT(i, A), HPDDM_TOL(tol, A), mu, mu, norm, res, 0, scratch, (m[0] <= 1 ? 1 : mu)));
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
     A.ksp_->rnorm = static_cast<PetscReal>(
-      *std::max_element(reinterpret_cast<underlying_type<K> *>(scratch), reinterpret_cast<underlying_type<K> *>(scratch) + nres));
+      *std::max_element(reinterpret_cast<underlying_type<K> *>(scratch), reinterpret_cast<underlying_type<K> *>(scratch) + (m[0] <= 1 ? mu : 1)));
     PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
     PetscCall(KSPMonitor(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm));
     PetscCall((*A.ksp_->converged)(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));
@@ -303,27 +362,34 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
 #endif
     if (converged) break;
     else if (++HPDDM_IT(i, A) <= HPDDM_MAX_IT(m[1], A)) {
-      for (unsigned short nu = mu; nu > 0; --nu) std::copy_backward(rhs + (nu * (nu - 1)) / 2, rhs + (nu * (nu + 1)) / 2, rhs + nu * mu - (mu - nu));
-      for (unsigned short i = 0; i < mu; ++i)
-        for (unsigned short j = 0; j < i; ++j) rhs[i + j * mu] = Wrapper<K>::conj(rhs[j + i * mu]);
-      std::copy_n(rhs, mu * mu, rho + mu * mu);
-      Lapack<K>::posv("U", &mu, &mu, rho, &mu, rhs, &mu, &info);
-      if (info) {
-        A.end(allocate);
+      if (piv) {
+        Lapack<K>::pptrs("U", &rank, &mu, rhs, rho + mu, &rank, &info);
+        HPDDM_CALL(ops.blockAdd(n, rank, mu, K(-1), p, rho + mu, z));
+      } else {
+        for (unsigned short nu = mu; nu > 0; --nu) std::copy_backward(rhs + (nu * (nu - 1)) / 2, rhs + (nu * (nu + 1)) / 2, rhs + nu * mu - (mu - nu));
+        for (unsigned short i = 0; i < mu; ++i)
+          for (unsigned short j = 0; j < i; ++j) rhs[i + j * mu] = Wrapper<K>::conj(rhs[j + i * mu]);
+        std::copy_n(rhs, mu * mu, rho + mu * mu);
+        Lapack<K>::posv("U", &mu, &mu, rho, &mu, rhs, &mu, &info);
+        if (info) {
+          A.end(allocate);
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
-        A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
+          A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
 #endif
-        return HPDDM_RET(CG<excluded>(A, b, x, mu, comm));
+          return HPDDM_RET(CG<excluded>(A, b, x, mu, comm));
+        }
+        Blas<K>::trmm("L", "U", "N", "N", &mu, &mu, &(Wrapper<K>::d_1), gamma, &mu, rhs, &mu);
+        HPDDM_CALL(ops.blockAdd(n, mu, mu, K(1), p, rhs, z));
+        std::copy_n(rho + mu * mu, mu * mu, rho);
       }
-      Blas<K>::trmm("L", "U", "N", "N", &mu, &mu, &(Wrapper<K>::d_1), gamma, &mu, rhs, &mu);
-      HPDDM_CALL(ops.blockAdd(n, mu, mu, K(1), p, rhs, z));
-      HPDDM_CALL(ops.copy(dim, z, p));
-      std::copy_n(rho + mu * mu, mu * mu, rho);
-      HPDDM_CALL(factorQR(id[1], n, mu, p, gamma, d, trash, comm, ops, info));
-      if (info != mu) {
+      HPDDM_CALL(factor());
+      if (!rank) {
         A.end(allocate);
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
-        A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
+        bool zero;
+        HPDDM_CALL(ops.isZero(dim, r, comm, zero));
+        --HPDDM_IT(i, A);
+        A.ksp_->reason = zero ? KSP_CONVERGED_HAPPY_BREAKDOWN : KSP_DIVERGED_BREAKDOWN;
 #endif
         return HPDDM_RET(CG<excluded>(A, b, x, mu, comm));
       }
