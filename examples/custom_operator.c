@@ -20,6 +20,7 @@
    along with HPDDM.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -65,16 +66,19 @@ int main(int argc, char **argv)
     val  = "n=<100>";
     desc = "Size of the local matrices.";
     HpddmOptionParseInt(opt, argc, argv, val, desc);
+    val  = "exact_rhs=<0>";
+    desc = "Index of the right-hand side with an exact initial guess (one-based).";
+    HpddmOptionParseInt(opt, argc, argv, val, desc);
   }
   int mu = HpddmOptionApp(opt, "mu");
   if (mu < 1) mu = 2;
   HpddmCustomOperator *op = (HpddmCustomOperator *)malloc(sizeof(HpddmCustomOperator));
   op->n                   = HpddmOptionApp(opt, "n");
   if (op->n < 0) op->n = 1;
-  const int n = op->n;
   MPI_Comm_dup(MPI_COMM_WORLD, &op->comm);
   int rank;
   MPI_Comm_rank(op->comm, &rank);
+  const int n = op->n;
   if (rank != 0) HpddmOptionRemove(opt, "verbosity");
   size_t   size = n ? (size_t)mu * n : 1;
   double  *in   = malloc(sizeof(double) * size);
@@ -83,7 +87,12 @@ int main(int argc, char **argv)
     seed  = 1664525U * seed + 1013904223U;
     in[i] = (seed % 10000) / 100.0;
   }
-  double *out = (double *)calloc(size, sizeof(double));
+  double   *out   = (double *)calloc(size, sizeof(double));
+  const int exact = (int)HpddmOptionApp(opt, "exact_rhs") - 1;
+  if (exact >= 0 && exact < mu) {
+    for (int i = 0; i < n; ++i) out[exact * n + i] = 1.0;
+    mv(op, out + (ptrdiff_t)exact * n, in + (ptrdiff_t)exact * n, 1);
+  }
   HpddmCustomOperatorSolve(op, op->n, &mv, &apply, in, out, mu, &op->comm);
   double                   *res = malloc(sizeof(double) * size), norms[2] = {0.0, 0.0};
   const HpddmCustomOperator residual = {op->comm, n};
@@ -95,6 +104,9 @@ int main(int argc, char **argv)
   MPI_Allreduce(MPI_IN_PLACE, norms, 2, MPI_DOUBLE, MPI_SUM, op->comm);
   if (rank == 0) printf(" --- squared residual = %e / %e\n", norms[0], norms[1]);
   int status = !(norms[0] <= 1.0e-10 * norms[1]);
+  if (exact >= 0 && exact < mu)
+    for (int i = 0; i < n; ++i)
+      if (out[exact * n + i] != 1.0) status = 1;
   free(res);
   MPI_Comm_free(&op->comm);
   free(out);

@@ -257,6 +257,7 @@ ${TOP_DIR}/${BIN_DIR}/custom_operator_%: ${TOP_DIR}/${BIN_DIR}/custom_operator_%
 test_bin/custom_operator_c: ${TOP_DIR}/${BIN_DIR}/custom_operator_c
 	${MPIRUN} 4 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 1000 -mu 4 -hpddm_krylov_method bcg
 	${MPIRUN} 4 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 1000 -mu 4 -hpddm_krylov_method cg -hpddm_variant flexible
+	${MPIRUN} 2 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 63 -mu 4 -exact_rhs 2 -hpddm_krylov_method gcrodr -hpddm_gmres_restart 5 -hpddm_recycle 2 -hpddm_tol 1e-10
 	${MPIRUN} 4 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 100 -mu 3 -hpddm_krylov_method bgcrodr -hpddm_gmres_restart 2 -hpddm_recycle 1 -hpddm_deflation_tol 0.01 -hpddm_tol 1e-10
 	OPTS="-mu 2 -hpddm_krylov_method bgmres -hpddm_orthogonalization mgs -hpddm_tol 1e-10 -hpddm_max_it 9"; \
 	PMIX_MCA_mca_base_param_files=none ${MPIRUN} 1 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 100 $${OPTS} : -np 1 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 0 $${OPTS}

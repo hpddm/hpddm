@@ -64,7 +64,9 @@ int main(int argc, char **argv)
               std::forward_as_tuple("generate_random_rhs=<0>", "Number of generated random right-hand sides.", HPDDM::Option::Arg::integer),                 //
               std::forward_as_tuple("symmetric_csr=(0|1)", "Assemble symmetric matrices.", HPDDM::Option::Arg::argument),                                    //
               std::forward_as_tuple("nonuniform=(0|1)", "Use a different number of eigenpairs to compute on each subdomain.", HPDDM::Option::Arg::argument), //
-              std::forward_as_tuple("prefix=<string>", "Use a prefix.", HPDDM::Option::Arg::argument)                                                        //
+              std::forward_as_tuple("prefix=<string>", "Use a prefix.", HPDDM::Option::Arg::argument),                                                       //
+              std::forward_as_tuple("recycle_check=(0|1)", "Check that a recycled subspace preserves a converged initial guess.",
+                                    HPDDM::Option::Arg::argument) //
 #endif
             });
   std::string prefix;
@@ -126,6 +128,8 @@ int main(int argc, char **argv)
       /*# FactorizationEnd #*/
     }
     A.callNumfact();
+    const bool recycle = opt.app().find("recycle_check") != opt.app().cend() && (opt.app()["recycle_check"] == 1);
+    if (recycle && A.k() != std::pair<unsigned short, unsigned short>{}) status = 1;
     /*# Solution #*/
     int it = HPDDM::IterativeMethod::solve(A, f, sol, mu, A.getCommunicator());
     /*# SolutionEnd #*/
@@ -145,6 +149,11 @@ int main(int argc, char **argv)
         if (storage[1 + 2 * static_cast<std::ptrdiff_t>(nu)] / storage[2 * static_cast<std::ptrdiff_t>(nu)] > 1.0e-2) status = 1;
     }
     delete[] storage;
+    if (recycle) {
+      const std::vector<K> guess(sol, sol + static_cast<std::ptrdiff_t>(mu) * ndof);
+      if (!A.recycling()) status = 1;
+      if (HPDDM::IterativeMethod::solve(A, f, sol, mu, A.getCommunicator()) != 0 || !std::equal(guess.begin(), guess.end(), sol)) status = 1;
+    }
     char verbosity = opt.val<char>("verbosity", 0);
     MPI_Bcast(&verbosity, 1, MPI_CHAR, 0, A.getCommunicator());
     if (verbosity >= 4) A.statistics();

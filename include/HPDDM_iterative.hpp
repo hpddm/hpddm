@@ -111,7 +111,7 @@ private:
     if (verbosity > 2) {
       constexpr auto     method = (T == 2 ? "CG" : (T == 4 ? "GCRODR" : "GMRES"));
       unsigned short     tmp[2]{0, 0};
-      underlying_type<K> beta = std::abs(res[0]);
+      underlying_type<K> beta = conv[0] == -sentinel || conv[0] == i ? std::abs(res[0]) : underlying_type<K>();
       for (unsigned short nu = 0; nu < mu; ++nu) {
         if (conv[nu] != -sentinel) ++tmp[0];
         else if (std::abs(res[nu]) > beta) {
