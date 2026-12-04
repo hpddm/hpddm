@@ -205,6 +205,8 @@ jobs:
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
           export OMPI_FC=gfortran
           make test_fortran
+          mpirun.openmpi --oversubscribe -np 2 ./bin/schwarz_cpp -Nx 12 -Ny 10 -generate_random_rhs 4 -recycle_check \
+            -hpddm_tol -1e-6 -hpddm_krylov_method gcrodr -hpddm_gmres_restart 5 -hpddm_recycle 2 -hpddm_recycle_same_system
         fi
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
           lcov --directory . --exclude '/usr/*' --capture --output-file coverage2.info
