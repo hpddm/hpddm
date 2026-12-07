@@ -145,17 +145,13 @@ public:
           if (std::is_same<PetscScalar, K>::value) {
             PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&b_)));
             PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&x_)));
-          } else {
-            PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
-            PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&x_)));
-          }
+          } else PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
         }
 #if PetscDefined(HAVE_CUDA)
-        else {
+        else
           PetscCall(VecCreateMPICUDA(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
-          PetscCall(VecCreateMPICUDA(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&x_)));
-        }
 #endif
+        if (!x_) PetscCall(VecDuplicate(b_, const_cast<Vec *>(&x_)));
       }
       if (std::is_same<PetscScalar, K>::value && PetscMemTypeHost(mtype)) {
         PetscCall(VecPlaceArray(b_, reinterpret_cast<const PetscScalar *>(in)));
@@ -302,7 +298,7 @@ public:
           PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, n, N, nullptr, const_cast<Vec *>(&x_)));
         } else {
           PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), n, N, const_cast<Vec *>(&b_)));
-          PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), n, N, const_cast<Vec *>(&x_)));
+          PetscCall(VecDuplicate(b_, const_cast<Vec *>(&x_)));
         }
       }
       if (!std::is_same<PetscScalar, K>::value) {
@@ -391,17 +387,13 @@ public:
           if (std::is_same<PetscScalar, K>::value) {
             PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&b_)));
             PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&x_)));
-          } else {
-            PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
-            PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&x_)));
-          }
+          } else PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
         }
   #if PetscDefined(HAVE_CUDA)
-        else {
+        else
           PetscCall(VecCreateMPICUDA(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
-          PetscCall(VecCreateMPICUDA(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&x_)));
-        }
   #endif
+        if (!x_) PetscCall(VecDuplicate(b_, const_cast<Vec *>(&x_)));
       }
       if (std::is_same<PetscScalar, K>::value && PetscMemTypeHost(mtype)) {
         PetscCall(VecPlaceArray(b_, reinterpret_cast<const PetscScalar *>(in)));
