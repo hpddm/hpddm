@@ -1703,7 +1703,7 @@ public:
       PetscCall(VecGetArray(out, &array));
       PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array));
       PetscCall(VecRestoreArray(out, &array));
-    } else PetscCall(VecPointwiseMult(out, out, D)); // out = D out
+    } else if (super::ev_) PetscCall(VecPointwiseMult(out, out, D)); // out = D out
     if (super::ev_) {
       PetscCall(MatDenseGetColumnVecWrite(super::uc_, 0, &X));
       if (trans == 'T') PetscCall(MatMultTranspose(super::ev_, out, X)); // X = ev_^T D out
@@ -1726,7 +1726,7 @@ public:
         for (PetscInt i = 0; i < Subdomain<K>::dof_; ++i) array[i] = Wrapper<K>::conj(array[i]) * (d_ ? d_[i] : Wrapper<underlying_type<K>>::d_1);
       else PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array));
       PetscCall(VecRestoreArray(out, &array));
-    } else PetscCall(VecPointwiseMult(out, out, D)); // out = D ev_ E \ ev_^T D out
+    } else if (super::ev_) PetscCall(VecPointwiseMult(out, out, D)); // out = D ev_ E \ ev_^T D out
     PetscFunctionReturn(PETSC_SUCCESS);
   }
   template <bool excluded, char trans = 'N'>
@@ -1748,7 +1748,7 @@ public:
       PetscCall(MatDenseGetArray(Y, &array));
       PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
       PetscCall(MatDenseRestoreArray(Y, &array));
-    } else PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D Y
+    } else if (super::ev_) PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D Y
     if (super::ev_) {
       PetscCall(MatDenseGetSubMatrix(super::uc_, 0, local, 0, mu, &X));
       if (trans != 'T') PetscCall(MatConjugate(Y));
@@ -1773,7 +1773,7 @@ public:
             array[i + nu * Subdomain<K>::dof_] = Wrapper<K>::conj(array[i + nu * Subdomain<K>::dof_]) * (d_ ? d_[i] : Wrapper<underlying_type<K>>::d_1);
       } else PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
       PetscCall(MatDenseRestoreArray(Y, &array));
-    } else PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D ev_ E \ ev_^T D Y
+    } else if (super::ev_) PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D ev_ E \ ev_^T D Y
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 #endif

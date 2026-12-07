@@ -192,7 +192,7 @@ inline int Option::parse(std::vector<std::string> &args, bool display, const Con
            std::forward_as_tuple(std::string(HPDDM_REGEX_LEVEL) + "dump_matrix=<output_file>", "Save the coarse operator to disk", Arg::argument),
            std::forward_as_tuple(std::string(HPDDM_REGEX_LEVEL) + "exclude=(0|1)", "Exclude the main processes from the domain decomposition", Arg::argument)
   #endif
-    };
+  };
 
   if (reg.size() != 0) {
     if (!app_) app_ = new std::unordered_map<std::string, double>;

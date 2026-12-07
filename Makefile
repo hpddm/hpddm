@@ -402,7 +402,7 @@ test_bin/driver: ${TOP_DIR}/${BIN_DIR}/driver
 		done \
 	fi
 
-CLANGFORMAT_VERSION = 22
+CLANGFORMAT_VERSION = 23
 CLANGFORMAT ?= clang-format
 CLANGTIDY_VERSION = 23
 CLANGTIDY ?= clang-tidy

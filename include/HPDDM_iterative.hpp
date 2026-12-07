@@ -466,7 +466,7 @@ private:
     if (out) Wrapper<T>::diag(n, d, in, out);
     else Wrapper<T>::diag(n, d, in);
   }
-#if HPDDM_PETSC
+#if defined(PETSC_PCHPDDM_MAXLEVELS)
   static PetscErrorCode initializeConvergence(KSP ksp, const int mu, const PetscReal *const norm, const PetscReal *const residual)
   {
     PetscFunctionBegin;
