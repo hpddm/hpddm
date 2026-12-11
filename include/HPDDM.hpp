@@ -236,19 +236,44 @@ template <class T>
 using alias = T;
 
 template <class T>
+using downscaled_real = std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, double>::value, float,
+  #if defined(PETSC_HAVE_REAL___FP16) && !defined(PETSC_SKIP_REAL___FP16)
+                                           std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, float>::value, __fp16, T>
+  #else
+                                           T
+  #endif
+                                           >;
+template <class T>
 struct underlying_type_spec {
   using type = T;
+  using downscaled = downscaled_real<T>;
+  using upscaled   = double;
 };
 template <class T>
 struct underlying_type_spec<std::complex<T>> {
   using type = T;
+  using downscaled = std::complex<downscaled_real<T>>;
+  using upscaled   = std::complex<double>;
 };
-  #if defined(PETSC_HAVE_CUDA) && (defined(__NVCC__) || defined(__CUDACC__))
+  #ifdef PetscDefined
+    #if PetscDefined(HAVE_COMPLEX) && !PetscDefined(DESIRE_KOKKOS_COMPLEX) && \
+      ((defined(__CUDACC__) && (PetscDefined(HAVE_CUDA) || PetscDefined(HAVE_HIPCUDA))) || (defined(__HIPCC__) && PetscDefined(HAVE_HIP)))
 template <class T>
 struct underlying_type_spec<thrust::complex<T>> {
   using type = T;
+  using downscaled = thrust::complex<std::conditional_t<std::is_same<T, double>::value, float, T>>;
+  using upscaled   = thrust::complex<double>;
 };
+template <template <class> class InputType, class T, template <class> class OutputType, class U, class Size>
+inline OutputType<U> *copy_n(const InputType<T> *in, Size n, OutputType<U> *out)
+{
+  for (Size i = 0; i < n; ++i) out[i] = OutputType<U>(in[i].real(), in[i].imag());
+  return out + n;
+}
+    #endif
   #endif
+template <class T>
+using downscaled_type = typename underlying_type_spec<T>::downscaled;
 template <class T>
 using underlying_type = typename underlying_type_spec<T>::type;
 template <class T>
@@ -261,7 +286,7 @@ template <class T>
 using pod_type = std::conditional_t<std::is_same<underlying_type<T>, T>::value, T, void *>;
 } // namespace HPDDM
 
-  #if !defined(PETSC_HAVE_REAL___FLOAT128) || defined(PETSC_SKIP_REAL___FLOAT128) || defined(__NVCC__) || defined(__CUDACC__)
+  #if !defined(PETSC_HAVE_REAL___FLOAT128) || defined(PETSC_SKIP_REAL___FLOAT128) || defined(__NVCC__) || defined(__CUDACC__) || defined(__HIPCC__)
 namespace HPDDM
 {
 template <class T>
@@ -285,54 +310,13 @@ constexpr underlying_type<T> imag(const T &v)
   return std::imag(v);
 }
 } // namespace HPDDM
-  #endif
-  #if defined(PETSC_HAVE_REAL___FP16) && !defined(PETSC_SKIP_REAL___FP16)
-namespace HPDDM
-{
-template <class T>
-using downscaled_type = std::conditional_t<
-  std::is_same<underlying_type<T>, T>::value,
-  std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, double>::value, float,
-                     std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, float>::value, __fp16, T>>,
-  std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, std::complex<double>>::value, std::complex<float>,
-                     std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, std::complex<float>>::value, std::complex<__fp16>,
-    #if defined(PETSC_HAVE_CUDA) && (defined(__NVCC__) || defined(__CUDACC__))
-                                        std::conditional_t<std::is_same<T, thrust::complex<double>>::value, thrust::complex<float>, T>
-    #else
-                                        T
-    #endif
-                                        >>>;
-} // namespace HPDDM
-    #if !defined(PETSC_HAVE_REAL___FLOAT128) || defined(PETSC_SKIP_REAL___FLOAT128)
+    #if defined(PETSC_HAVE_REAL___FP16) && !defined(PETSC_SKIP_REAL___FP16)
       #include "HPDDM_specifications.hpp"
     #endif
-  #else
 namespace HPDDM
 {
 template <class T>
-using downscaled_type = std::conditional_t<std::is_same<underlying_type<T>, T>::value,
-                                           std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, double>::value, float, T>,
-                                           std::conditional_t<HPDDM_MIXED_PRECISION && std::is_same<T, std::complex<double>>::value, std::complex<float>,
-    #if defined(PETSC_HAVE_CUDA) && (defined(__NVCC__) || defined(__CUDACC__))
-                                                              std::conditional_t<std::is_same<T, thrust::complex<double>>::value, thrust::complex<float>, T>
-    #else
-                                                              T
-    #endif
-                                                              >>;
-} // namespace HPDDM
-  #endif
-  #if !defined(PETSC_HAVE_REAL___FLOAT128) || defined(PETSC_SKIP_REAL___FLOAT128) || defined(__NVCC__) || defined(__CUDACC__)
-namespace HPDDM
-{
-template <class T>
-using upscaled_type = std::conditional_t<
-  std::is_same<underlying_type<T>, T>::value, double,
-    #if defined(PETSC_HAVE_CUDA) && (defined(__NVCC__) || defined(__CUDACC__))
-  std::conditional_t<std::is_same<T, std::complex<underlying_type<T>>>::value, std::complex<double>, thrust::complex<double>>
-    #else
-  std::complex<double>
-    #endif
-  >;
+using upscaled_type = typename underlying_type_spec<T>::upscaled;
 template <class T>
 inline T sqrt(const T &v)
 {
@@ -358,14 +342,6 @@ inline OutputIt copy_n(InputIt in, Size n, OutputIt out)
 {
   return std::copy_n(in, n, out);
 }
-    #if defined(PETSC_HAVE_CUDA) && (defined(__NVCC__) || defined(__CUDACC__))
-template <template <class> class InputType, class T, template <class> class OutputType, class U, class Size>
-inline OutputType<U> *copy_n(const InputType<T> *in, Size n, OutputType<U> *out)
-{
-  for (Size i = 0; i < n; ++i) out[i] = OutputType<U>(in[i].real(), in[i].imag());
-  return out + n;
-}
-    #endif
 } // namespace HPDDM
   #else
     #include <quadmath.h>
@@ -374,6 +350,7 @@ namespace HPDDM
 template <>
 struct underlying_type_spec<__complex128> {
   using type = __float128;
+  using downscaled = __complex128;
 };
 template <>
 struct complex_spec<__float128> {

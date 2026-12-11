@@ -718,12 +718,13 @@ inline void IterativeMethod::preprocess(const Operator &A, const K *const b, K *
           sb[i + (static_cast<std::ptrdiff_t>(idx[i]) - 1) * n] = b[i];
         }
       }
-      std::function<K *(K *, unsigned int *, unsigned int *, int)> lambda = [&](K *sb, unsigned int *local, unsigned int *swap, int n) {
-        for (unsigned int i = 0; i < n; ++i)
-          if (HPDDM::abs(sb[std::distance(local, swap) * n + i]) > HPDDM_EPS && redundant.count(i) == 0) return sb + std::distance(local, swap) * n + i;
-        return sb + (std::distance(local, swap) + 1) * n;
+      KrylovOperations<excluded, Operator, K> ops;
+      const auto                              first = [&](int len, const K *column, int &i) {
+        for (i = 0; i < len; ++i)
+          if (HPDDM::abs(column[i]) > HPDDM_EPS && redundant.count(i) == 0) break;
+        return 0;
       };
-      IterativeMethod::equilibrate<excluded>(n, sb, sx, lambda, local, k, rank, size / k, comm);
+      ignore(equilibrate(n, sb, sx, first, local, k, rank, size / k, comm, ops));
       delete[] idx;
     } else {
       sx = x;

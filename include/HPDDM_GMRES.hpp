@@ -27,8 +27,8 @@
 
 namespace HPDDM
 {
-template <bool excluded, class Operator, class K>
-inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &comm)
+template <bool excluded, class Operator, class K, class Operations>
+inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &comm, Operations &&ops)
 {
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)
   underlying_type<K> tol;
@@ -39,309 +39,164 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
   unsigned short *m  = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl;
   char           *id = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl;
 #endif
-  const int n  = excluded ? 0 : A.getDof();
-  K **const H  = new K *[m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 3 : 2) + 1];
-  K **const v  = H + m[0];
-  K *const  s  = new K[mu * ((m[0] + 1) * (m[0] + 1) + n * (2 + m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1)) +
-                             (!Wrapper<K>::is_complex ? m[0] + 1 : (m[0] + 2) / 2))];
-  K *const  Ax = s + mu * (m[0] + 1);
-  *H           = Ax + mu * n;
-  for (unsigned short i = 1; i < m[0]; ++i) H[i] = *H + i * mu * (m[0] + 1);
-  *v = *H + m[0] * mu * (m[0] + 1);
+  if (!m[0] || (!HPDDM_PETSC && !HPDDM_MAX_IT(m[1], A))) {
+    HPDDM_IT(j, A) = 0;
+    return HPDDM_RET(0);
+  }
+  const int n   = excluded ? 0 : A.getDof();
+  const int ldh = mu * (m[0] + 1);
+  K **const H   = new K *[m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 3 : 2) + 1];
+  K **const v   = H + m[0];
+  K *const  s   = new K[mu * ((m[0] + 1) * (m[0] + 1) + (!Wrapper<K>::is_complex ? m[0] + 1 : (m[0] + 2) / 2))];
+  K        *Ax  = nullptr;
+  HPDDM_CALL(ops.allocate(Ax, static_cast<std::size_t>(mu) * n * (2 + m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1))));
+  *H = s + ldh;
+  for (unsigned short i = 1; i < m[0]; ++i) H[i] = *H + i * ldh;
+  *v = Ax + mu * n;
   for (unsigned short i = 1; i < m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1) + 1; ++i) v[i] = *v + i * mu * n;
-  underlying_type<K> *const       norm         = reinterpret_cast<underlying_type<K> *>(*v + (m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1) + 1) * mu * n);
+  underlying_type<K> *const       norm         = reinterpret_cast<underlying_type<K> *>(*H + m[0] * ldh);
   underlying_type<K> *const       sn           = norm + mu;
   const underlying_type<K> *const d            = reinterpret_cast<const underlying_type<K> *>(A.getScaling());
-  short *const                    hasConverged = new short[mu];
+  bool                            allocate;
+  HPDDM_CALL(ops.initializeNorm(A, id[1], b, x, *v, n, Ax, norm, mu, allocate));
+  HPDDM_IT(j, A)  = 1;
+  const auto step = [&](unsigned short i, const short *locked) {
+#if HPDDM_PETSC
+    return ops.arnoldi(id[2], m[0], H, v, s, sn, n, i, mu, d, Ax, comm, locked);
+#else
+    ignore(locked);
+    return ops.arnoldi(id[2], m[0], H, v, s, sn, n, i, mu, d, Ax, comm);
+#endif
+  };
+  const auto update = [&](unsigned short, short *hasConverged, bool restart) -> int {
+    if (restart || std::any_of(hasConverged, hasConverged + mu, [](short dim) { return dim != 0; }))
+      HPDDM_CALL(ops.updateSolution(A, id[1], n, x, ldh, H, s, v + (id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0), hasConverged, mu, Ax));
+#if !defined(PETSC_PCHPDDM_MAXLEVELS)
+    if (restart && id[0] > 1) std::cout << "GMRES restart(" << m[0] << ")" << std::endl;
+#endif
+    return 0;
+  };
+  HPDDM_CALL(
+    (restartedGMRES<HPDDM_KRYLOV_METHOD_GMRES, excluded>(A, b, x, mu, comm, m, id, HPDDM_IT(j, A), HPDDM_TOL(tol, A), v, Ax, s, norm, ops, step, update)));
+  convergence<0>(id[0], HPDDM_IT(j, A), HPDDM_MAX_IT(m[1], A));
+  A.end(allocate);
+  HPDDM_CALL(ops.release(Ax));
+  delete[] s;
+  delete[] H;
+  return HPDDM_RET(std::min(HPDDM_IT(j, A), HPDDM_MAX_IT(m[1], A)));
+}
+template <char method, bool excluded, class Operator, class K, class Operations, class Iteration, class Step, class Update>
+inline int IterativeMethod::restartedGMRES(const Operator &A, const K *b, K *x, int mu, const MPI_Comm &comm, const unsigned short *m, const char *id,
+                                           Iteration &it, underlying_type<K> tol, K *const *v, K *Ax, K *s, underlying_type<K> *norm, Operations &ops,
+                                           const Step &step, const Update &update, K *const &U, const int &k, K *last)
+{
+  const int                       n  = excluded ? 0 : A.getDof();
+  const underlying_type<K> *const d  = reinterpret_cast<const underlying_type<K> *>(A.getScaling());
+  underlying_type<K> *const       sn = norm + mu;
+  std::vector<short>              dimensions(mu, -m[0]);
+  short *const                    hasConverged = dimensions.data();
 #if HPDDM_PETSC
   std::unique_ptr<PetscReal[]> residual(new PetscReal[mu]);
   const PetscBool             *locked = nullptr;
+  ignore(tol);
+#else
+  ignore(last);
 #endif
-  std::fill_n(hasConverged, mu, -m[0]);
-  bool allocate;
-  HPDDM_CALL(initializeNorm<excluded>(A, id[1], b, x, *v, n, Ax, norm, mu, 1, allocate));
-  HPDDM_IT(j, A) = 1;
-  while (HPDDM_IT(j, A) <= HPDDM_MAX_IT(m[1], A) || (HPDDM_PETSC && HPDDM_IT(j, A) == 1)) {
-    if (HPDDM_IT(j, A) == 1 && HPDDM_GUESS_ZERO(A)) {
-      if (id[1] != HPDDM_VARIANT_LEFT) Blas<K>::axpby(mu * n, 1.0, b, 1, K(), *v, 1);
-      std::copy_n(norm, mu, sn);
-    } else {
-      if (!excluded) HPDDM_CALL(A.GMV(x, id[1] == HPDDM_VARIANT_LEFT ? Ax : *v, mu));
-      Blas<K>::axpby(mu * n, 1.0, b, 1, -1.0, id[1] == HPDDM_VARIANT_LEFT ? Ax : *v, 1);
-      if (id[1] == HPDDM_VARIANT_LEFT) HPDDM_CALL(A.template apply<excluded>(Ax, *v, mu));
-      if (d)
-        for (unsigned short nu = 0; nu < mu; ++nu) {
-          sn[nu] = 0.0;
-          for (int j = 0; j < n; ++j) sn[nu] += d[j] * HPDDM::norm(v[0][nu * n + j]);
-        }
-      else
-        for (unsigned short nu = 0; nu < mu; ++nu) sn[nu] = HPDDM::real(Blas<K>::dot(&n, *v + nu * n, &i_1, *v + nu * n, &i_1));
+  // The solution update can replace U and change k for the next restart.
+  while (it <= HPDDM_MAX_IT(m[1], A) || (HPDDM_PETSC && it == 1)) {
+    unsigned short i = U ? k : 0;
+    // GCRODR projects the initial residual when it starts with a recycle space.
+    if (it != 1 || !U) {
+      if (it == 1 && HPDDM_GUESS_ZERO(A)) {
+        if (id[1] != HPDDM_VARIANT_LEFT) HPDDM_CALL(ops.copy(n * mu, b, v[i]));
+      } else HPDDM_CALL(computeResidual<excluded>(A, id[1], b, x, v[i], n, mu, Ax, ops));
     }
-    if (HPDDM_IT(j, A) == 1) {
+    if (!U && it == 1 && HPDDM_GUESS_ZERO(A)) std::copy_n(norm, mu, sn);
+    else HPDDM_CALL(ops.normSquared(n, v[i], sn, mu, d));
+    if (it == 1) {
       ignore(MPI_Allreduce(MPI_IN_PLACE, norm, 2 * mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
       for (unsigned short nu = 0; nu < mu; ++nu) {
         norm[nu] = HPDDM::sqrt(norm[nu]);
 #if !HPDDM_PETSC
         if (norm[nu] < underlying_type<K>(HPDDM_EPS)) norm[nu] = 1.0;
-        if (sn[nu] < static_cast<underlying_type<K>>(std::pow(std::numeric_limits<underlying_type<K>>::epsilon(), 2))) {
-          HPDDM_IT(j, A) = 0;
-          break;
-        }
+        if (sn[nu] < underlying_type<K>(std::pow(std::numeric_limits<underlying_type<K>>::epsilon(), 2))) hasConverged[nu] = 0;
 #endif
       }
     } else ignore(MPI_Allreduce(MPI_IN_PLACE, sn, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
-#if !HPDDM_PETSC
-    if (HPDDM_IT(j, A) == 0) {
-      std::fill_n(hasConverged, mu, 0);
-      break;
-    }
-#endif
     for (unsigned short nu = 0; nu < mu; ++nu) {
       if (hasConverged[nu] > 0) hasConverged[nu] = 0;
-      s[nu] = HPDDM::sqrt(sn[nu]);
-#if HPDDM_PETSC
-      if (hasConverged[nu] == -m[0] && HPDDM::abs(s[nu]) != underlying_type<K>()) std::for_each(*v + nu * n, *v + (nu + 1) * n, [&](K &y) { y /= s[nu]; });
-      else {
-        /* freeze a column whose residual is exactly zero, e.g., solved exactly before a restart; its zero residual is then reported to PETSc, which locks it */
-        std::fill_n(*v + nu * n, n, K());
-        hasConverged[nu] = 0;
+      s[mu * i + nu] = HPDDM::sqrt(sn[nu]);
+      if (U) {
+        sn[mu * i + nu] = sn[nu];
+        sn[nu]          = HPDDM::real(s[mu * i + nu]);
       }
-#else
-      std::for_each(*v + nu * n, *v + (nu + 1) * n, [&](K &y) { y /= s[nu]; });
+#if HPDDM_PETSC
+      if (HPDDM::abs(s[mu * i + nu]) == underlying_type<K>()) hasConverged[nu] = 0;
 #endif
     }
 #if HPDDM_PETSC
-    if (HPDDM_IT(j, A) == 1) {
-      for (unsigned short nu = 0; nu < mu; ++nu) residual[nu] = static_cast<PetscReal>(HPDDM::abs(s[nu]));
+    if (it == 1) {
+      for (unsigned short nu = 0; nu < mu; ++nu) residual[nu] = static_cast<PetscReal>(HPDDM::abs(s[i * mu + nu]));
       PetscCall(initializeConvergence(A.ksp_, mu, norm, residual.get()));
       PetscCall(KSPHPDDMConvergenceUpdate_Private(A.ksp_, 0, residual.get(), &locked));
       for (unsigned short nu = 0; nu < mu; ++nu)
-        if (locked[nu]) {
-          hasConverged[nu] = 0;
-          std::fill_n(*v + nu * n, n, K());
-        }
+        if (locked[nu]) hasConverged[nu] = 0;
       if (A.ksp_->reason || HPDDM_MAX_IT(m[1], A) == 0) {
-        HPDDM_IT(j, A) = 0;
-        delete[] hasConverged;
-        A.end(allocate);
-        delete[] s;
-        delete[] H;
-        return 0;
+        it = 0;
+        break;
+      }
+    }
+#else
+    if (it == 1) {
+      if (method == HPDDM_KRYLOV_METHOD_GCRODR) checkConvergence<method>(0, 0, 0, tol, mu, norm, s + i * mu, hasConverged, m[0]);
+      if (std::find(hasConverged, hasConverged + mu, -m[0]) == hasConverged + mu) {
+        it = 0;
+        break;
       }
     }
 #endif
-    unsigned short i = 0;
-    while (i < m[0] && HPDDM_IT(j, A) <= HPDDM_MAX_IT(m[1], A)) {
-      if (id[1] == HPDDM_VARIANT_LEFT) {
-        if (!excluded) HPDDM_CALL(A.GMV(v[i], Ax, mu));
-        HPDDM_CALL(A.template apply<excluded>(Ax, v[i + 1], mu));
-      } else {
-        HPDDM_CALL(A.template apply<excluded>(v[i], id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, mu, v[i + 1]));
-        if (!excluded) HPDDM_CALL(A.GMV(id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, v[i + 1], mu));
-      }
+    HPDDM_CALL(ops.normalize(n, mu, s + i * mu, -m[0], hasConverged, v[i], method == HPDDM_KRYLOV_METHOD_GMRES));
+    bool converged = false;
+    while (i < m[0] && it <= HPDDM_MAX_IT(m[1], A)) {
+      HPDDM_CALL(applyArnoldiOperator<excluded>(A, id[1], v, i, m[0], mu, Ax));
+      HPDDM_CALL(step(i, hasConverged));
+      ++i;
 #if HPDDM_PETSC
-      Arnoldi<excluded, K>(id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm, nullptr, 0, hasConverged);
       for (unsigned short nu = 0; nu < mu; ++nu) residual[nu] = hasConverged[nu] != -m[0] ? PetscReal() : static_cast<PetscReal>(HPDDM::abs(s[i * mu + nu]));
-      PetscCall(KSPHPDDMConvergenceUpdate_Private(A.ksp_, HPDDM_IT(j, A), residual.get(), &locked));
+      PetscCall(KSPHPDDMConvergenceUpdate_Private(A.ksp_, it, residual.get(), &locked));
+      bool newlyLocked = false;
       for (unsigned short nu = 0; nu < mu; ++nu)
         if (hasConverged[nu] == -m[0] && (locked[nu] || A.ksp_->reason)) {
           hasConverged[nu] = i;
-          std::fill_n(v[i] + nu * n, n, K());
+          if (last) HPDDM_CALL(ops.copy(n, v[i] + nu * n, last + nu * n));
+          newlyLocked = true;
         }
-      if (A.ksp_->reason) {
+      if (newlyLocked) HPDDM_CALL(ops.clearLocked(n, mu, -m[0], hasConverged, v[i]));
+      converged = A.ksp_->reason != 0;
 #else
-      Arnoldi<excluded>(id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm);
-      checkConvergence<0>(id[0], HPDDM_IT(j, A), i, HPDDM_TOL(tol, A), mu, norm, s + i * mu, hasConverged, m[0]);
-      if (std::find(hasConverged, hasConverged + mu, -m[0]) == hasConverged + mu) {
+      checkConvergence<method>(id[0], it, i, tol, mu, norm, s + i * mu, hasConverged, m[0]);
+      converged = std::find(hasConverged, hasConverged + mu, -m[0]) == hasConverged + mu;
 #endif
-        i = 0;
-        break;
-      }
-      ++HPDDM_IT(j, A);
+      if (converged) break;
+      ++it;
     }
-    if (HPDDM_IT(j, A) != HPDDM_MAX_IT(m[1], A) + 1 && i == m[0]) {
-      HPDDM_CALL(updateSol<excluded>(A, id[1], n, x, H, s, v + (id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0), hasConverged, mu, Ax));
-#if !defined(PETSC_PCHPDDM_MAXLEVELS)
-      if (id[0] > 1) std::cout << "GMRES restart(" << m[0] << ")" << std::endl;
+    const bool restart = !converged && i == m[0] && it <= HPDDM_MAX_IT(m[1], A);
+    if (!excluded && it == HPDDM_MAX_IT(m[1], A) + 1 && (method == HPDDM_KRYLOV_METHOD_GMRES || i < m[0]))
+      for (unsigned short nu = 0; nu < mu; ++nu)
+        if (hasConverged[nu] < 0) hasConverged[nu] = i;
+#if HPDDM_PETSC
+    if (last)
+      for (unsigned short nu = 0; nu < mu; ++nu)
+        if (hasConverged[nu] > 0 && (locked[nu] || A.ksp_->reason)) HPDDM_CALL(ops.copy(n, last + nu * n, v[hasConverged[nu]] + nu * n));
 #endif
-    } else break;
+    HPDDM_CALL(update(i, hasConverged, restart));
+    if (!restart) break;
   }
-  if (!excluded && HPDDM_IT(j, A) == HPDDM_MAX_IT(m[1], A) + 1 && m[0] > 0) {
-    const int rem = HPDDM_MAX_IT(m[1], A) % m[0];
-    std::for_each(hasConverged, hasConverged + mu, [&rem](short &d) {
-      if (d < 0) d = rem > 0 ? rem : -d;
-    });
-  }
-  HPDDM_CALL(updateSol<excluded>(A, id[1], n, x, H, s, v + (id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0), hasConverged, mu, Ax));
-  convergence<0>(id[0], HPDDM_IT(j, A), HPDDM_MAX_IT(m[1], A));
-  delete[] hasConverged;
-  A.end(allocate);
-  delete[] s;
-  delete[] H;
-  return HPDDM_RET(std::min(HPDDM_IT(j, A), HPDDM_MAX_IT(m[1], A)));
+  return 0;
 }
-template <bool excluded, class Operator, class K>
-inline int IterativeMethod::BGMRES(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &comm)
+template <bool excluded, class Operator, class K, class Operations>
+inline int IterativeMethod::BGMRES(const Operator &A, const K *const b, K *const x, const int &mu, const MPI_Comm &comm, Operations &&ops)
 {
-#if !defined(PETSC_PCHPDDM_MAXLEVELS)
-  underlying_type<K> tol[2];
-  unsigned short     j, m[3];
-  char               id[3];
-  options<1>(A, tol, nullptr, m, id);
-#else
-  PetscReal      *tol = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->rcntl;
-  unsigned short *m   = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl;
-  char           *id  = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl;
-#endif
-  const int                       n   = excluded ? 0 : A.getDof();
-  K **const                       H   = new K *[m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 3 : 2) + 1];
-  K **const                       v   = H + m[0];
-  int                             ldh = mu * (m[0] + 1);
-  int                             info;
-  int                             N     = 2 * mu;
-  const underlying_type<K> *const d     = reinterpret_cast<const underlying_type<K> *>(A.getScaling());
-  int                             lwork = mu * (d ? n + ldh : std::max(n, ldh));
-  *H                                    = new K[lwork + mu * ((m[0] + 1) * ldh + n * (m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1) + 1) + 2 * m[0]) +
-                                                (Wrapper<K>::is_complex ? (mu + 1) / 2 : mu)];
-  *v                                    = *H + m[0] * mu * ldh;
-  K *const                  s           = *v + mu * n * (m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1) + 1);
-  K *const                  tau         = s + mu * ldh;
-  K *const                  Ax          = tau + m[0] * N;
-  underlying_type<K> *const norm        = reinterpret_cast<underlying_type<K> *>(Ax + lwork);
-  bool                      allocate, pivoted = false;
-  HPDDM_CALL(initializeNorm<excluded>(A, id[1], b, x, *v, n, Ax, norm, mu, m[1], allocate));
-  ignore(MPI_Allreduce(MPI_IN_PLACE, norm, mu / m[1], Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
-  for (unsigned short nu = 0; nu < mu / m[1]; ++nu) {
-    norm[nu] = HPDDM::sqrt(norm[nu]);
-    if (norm[nu] < underlying_type<K>(HPDDM_EPS)) norm[nu] = 1.0;
-  }
-  HPDDM_IT(j, A)      = 1;
-  short      dim      = mu * m[0];
-  int *const piv      = static_cast<underlying_type<K>>(tol[0]) < underlying_type<K>(-0.9) ? nullptr : new int[mu];
-  int        deflated = -1;
-  while (HPDDM_IT(j, A) <= HPDDM_MAX_IT(m[2], A)) {
-    if (HPDDM_IT(j, A) == 1 && HPDDM_GUESS_ZERO(A)) {
-      if (id[1] != HPDDM_VARIANT_LEFT) std::copy_n(b, mu * n, *v);
-    } else {
-      if (!excluded) HPDDM_CALL(A.GMV(x, id[1] == HPDDM_VARIANT_LEFT ? Ax : *v, mu));
-      Blas<K>::axpby(mu * n, 1.0, b, 1, -1.0, id[1] == HPDDM_VARIANT_LEFT ? Ax : *v, 1);
-      if (id[1] == HPDDM_VARIANT_LEFT) HPDDM_CALL(A.template apply<excluded>(Ax, *v, mu));
-    }
-    pivoted = RRQR<excluded>((id[2] >> 2) & 7, n, mu, *v, s, static_cast<underlying_type<K>>(tol[0]), N, piv, d, Ax, comm);
-#if !defined(PETSC_PCHPDDM_MAXLEVELS)
-    diagonal<1>(id[0], s, mu, tol[0], piv);
-#endif
-    if (pivoted && m[1] <= 1) Lapack<underlying_type<K>>::lapmt(&i_1, &i_1, &mu, norm, &i_1, piv);
-    if (N == 0) {
-#if HPDDM_PETSC
-      if (isZero(*v, n * mu, comm)) {
-        A.ksp_->rnorm = PetscReal();
-        PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
-        PetscCall(KSPMonitor(A.ksp_, 0, A.ksp_->rnorm));
-        A.ksp_->reason = KSP_CONVERGED_HAPPY_BREAKDOWN;
-      } else A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
-#endif
-      HPDDM_IT(j, A) = 0;
-      break;
-    }
-#if HPDDM_PETSC
-    else if (HPDDM_IT(j, A) == 1) {
-      A.ksp_->rnorm = static_cast<PetscReal>(HPDDM::abs(s[0]));
-      for (unsigned short nu = 1; nu < mu; ++nu) A.ksp_->rnorm = std::max(A.ksp_->rnorm, PetscReal(HPDDM::abs(s[static_cast<std::ptrdiff_t>(nu) * (mu + 1)])));
-      PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
-      PetscCall(KSPMonitor(A.ksp_, 0, A.ksp_->rnorm));
-      if (!pivoted && N != mu) A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
-      else PetscCall((*A.ksp_->converged)(A.ksp_, 0, A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));
-      if (A.ksp_->reason) {
-        HPDDM_IT(j, A) = 0;
-        break;
-      }
-    }
-#endif
-    if (N != mu) {
-      int nrhs = mu - N;
-      Lapack<K>::trtrs("U", "N", "N", &N, &nrhs, s, &mu, s + N * mu, &mu, &info);
-#if HPDDM_PETSC
-      PetscCall(PetscInfo(A.ksp_, "HPDDM: Deflating %d out of %d RHS\n", mu - N, mu));
-#endif
-    }
-    if (N != deflated) {
-      deflated = N;
-      dim      = deflated * (HPDDM_IT(j, A) - 1 + m[0] > HPDDM_MAX_IT(m[2], A) ? HPDDM_MAX_IT(m[2], A) - HPDDM_IT(j, A) + 1 : m[0]);
-      ldh      = deflated * (m[0] + 1);
-      for (unsigned short i = 1; i < m[0]; ++i) H[i] = *H + i * deflated * ldh;
-      for (unsigned short i = 1; i < m[0] * (id[1] == HPDDM_VARIANT_FLEXIBLE ? 2 : 1) + 1; ++i) v[i] = *v + i * deflated * n;
-    }
-    N *= 2;
-    std::fill_n(tau, m[0] * N, K());
-    Wrapper<K>::template imatcopy<'N'>(mu, mu, s, mu, ldh);
-    for (unsigned short nu = 0; nu < deflated; ++nu) std::fill(s + nu * (ldh + 1) + 1, s + (nu + 1) * ldh, K());
-    std::fill(*H, *v, K());
-    unsigned short i = 0;
-    while (i < m[0] && HPDDM_IT(j, A) <= HPDDM_MAX_IT(m[2], A)) {
-      if (id[1] == HPDDM_VARIANT_LEFT) {
-        if (!excluded) HPDDM_CALL(A.GMV(v[i], Ax, deflated));
-        HPDDM_CALL(A.template apply<excluded>(Ax, v[i + 1], deflated));
-      } else {
-        HPDDM_CALL(A.template apply<excluded>(v[i], id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, deflated, v[i + 1]));
-        if (!excluded) HPDDM_CALL(A.GMV(id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, v[i + 1], deflated));
-      }
-      if (BlockArnoldi<excluded>(id[2], m[0], H, v, tau, s, lwork, n, i++, deflated, d, Ax, comm)) {
-        dim = deflated * (i - 1);
-        i = HPDDM_IT(j, A) = 0;
-        break;
-      }
-      bool converged = (mu == checkBlockConvergence<1>(id[0], HPDDM_IT(j, A), HPDDM_TOL(tol[1], A), mu, deflated, norm, s + deflated * i, ldh, Ax, m[1]));
-#if HPDDM_PETSC
-      A.ksp_->rnorm = static_cast<PetscReal>(
-        *std::max_element(reinterpret_cast<underlying_type<K> *>(Ax), reinterpret_cast<underlying_type<K> *>(Ax) + deflated));
-      PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
-      PetscCall(KSPMonitor(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm));
-      PetscCall((*A.ksp_->converged)(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));
-      if (A.ksp_->reason) converged = true;
-      else if (A.ksp_->converged == KSPConvergedSkip) converged = false;
-#endif
-      if (converged) {
-        dim = deflated * i;
-        i   = 0;
-        break;
-      }
-      ++HPDDM_IT(j, A);
-    }
-    if (pivoted) Lapack<K>::lapmt(&i_1, &n, &mu, x, &n, piv);
-    if (HPDDM_IT(j, A) != HPDDM_MAX_IT(m[2], A) + 1 && i == m[0]) {
-      HPDDM_CALL(updateSol<excluded>(A, id[1], n, x, H, s, v + (id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0), &dim, mu, Ax, deflated));
-      if (pivoted) {
-        Lapack<K>::lapmt(&i_0, &n, &mu, x, &n, piv);
-        if (m[1] <= 1) Lapack<underlying_type<K>>::lapmt(&i_0, &i_1, &mu, norm, &i_1, piv);
-      }
-#if !defined(PETSC_PCHPDDM_MAXLEVELS)
-      if (id[0] > 1) std::cout << "BGMRES restart(" << m[0] << ")" << std::endl;
-#endif
-    } else break;
-  }
-  if (!excluded && HPDDM_IT(j, A) != 0 && HPDDM_IT(j, A) == HPDDM_MAX_IT(m[2], A) + 1 && m[0] > 0) {
-    const int rem = HPDDM_MAX_IT(m[2], A) % m[0];
-    if (rem != 0) dim = deflated * rem;
-  }
-  if (HPDDM_IT(j, A) != 0 && deflated != -1) {
-    HPDDM_CALL(updateSol<excluded>(A, id[1], n, x, H, s, v + (id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0), &dim, mu, Ax, deflated));
-    if (pivoted) Lapack<K>::lapmt(&i_0, &n, &mu, x, &n, piv);
-  }
-  delete[] piv;
-  A.end(allocate);
-  delete[] *H;
-  delete[] H;
-  if (HPDDM_IT(j, A) != 0 || deflated == -1) {
-#if !defined(PETSC_PCHPDDM_MAXLEVELS)
-    convergence<1>(id[0], HPDDM_IT(j, A), HPDDM_MAX_IT(m[2], A));
-#endif
-    return HPDDM_RET(std::min(HPDDM_IT(j, A), HPDDM_MAX_IT(m[2], A)));
-  } else {
-#if defined(PETSC_PCHPDDM_MAXLEVELS)
-    A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
-#endif
-    return HPDDM_RET(GMRES<excluded>(A, b, x, mu, comm));
-  }
+  return BGCRODR<excluded>(A, b, x, mu, comm, ops, false);
 }
 } // namespace HPDDM
