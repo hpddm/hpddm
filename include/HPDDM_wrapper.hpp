@@ -251,7 +251,7 @@ inline MPI_Datatype Wrapper<K>::mpi_type()
   static_assert(std::is_integral<K>::value, "Wrong type");
   return sizeof(K) == sizeof(int) ? MPI_INT : sizeof(K) == sizeof(long long) ? MPI_LONG_LONG : MPI_BYTE;
 }
-  #if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__))
+  #if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__) || defined(__HIPCC__))
 template <>
 inline MPI_Datatype Wrapper<__float128>::mpi_type()
 {

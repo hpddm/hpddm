@@ -647,8 +647,9 @@ public:
 };
 
 #if !HPDDM_PETSC || defined(PETSC_PCHPDDM_MAXLEVELS)
-template <bool excluded, class Operator, class K, std::enable_if_t<hpddm_method_id<Operator>::value != 0> *>
-inline void IterativeMethod::preprocess(const Operator &A, const K *const b, K *&sb, K *const x, K *&sx, const int &mu, unsigned short &k, const MPI_Comm &comm)
+template <bool excluded, class Operator, class K, class Operations, std::enable_if_t<hpddm_method_id<Operator>::value != 0> *>
+inline int IterativeMethod::preprocess(const Operator &A, const K *const b, K *&sb, K *const x, K *&sx, const int &mu, unsigned short &k, const MPI_Comm &comm,
+                                       Operations &ops)
 {
   int size;
   if (excluded) {
@@ -696,9 +697,8 @@ inline void IterativeMethod::preprocess(const Operator &A, const K *const b, K *
     }
     if (k > 1) {
       unsigned short *idx = new unsigned short[n];
-      sx                  = new K[static_cast<std::size_t>(k) * n]();
-      sb                  = new K[static_cast<std::size_t>(k) * n]();
-      const int div       = size / k;
+      HPDDM_CALL(ops.splitStorage(static_cast<std::size_t>(k) * n, sb, sx));
+      const int div = size / k;
       if (!excluded && n > 0) {
         std::fill_n(idx, n, std::min(rank / div, k - 1) + 1);
         for (const auto &neighbor : map) {
@@ -710,12 +710,12 @@ inline void IterativeMethod::preprocess(const Operator &A, const K *const b, K *
           sb[i + (static_cast<std::ptrdiff_t>(idx[i]) - 1) * n] = b[i];
         }
       }
-      std::function<K *(K *, unsigned int *, unsigned int *, int)> lambda = [&](K *sb, unsigned int *local, unsigned int *swap, int n) {
-        for (unsigned int i = 0; i < n; ++i)
-          if (HPDDM::abs(sb[std::distance(local, swap) * n + i]) > HPDDM_EPS && redundant.count(i) == 0) return sb + std::distance(local, swap) * n + i;
-        return sb + (std::distance(local, swap) + 1) * n;
+      const auto first = [&](int len, const K *column, int &i) {
+        for (i = 0; i < len; ++i)
+          if (HPDDM::abs(column[i]) > HPDDM_EPS && redundant.count(i) == 0) break;
+        return 0;
       };
-      IterativeMethod::equilibrate<excluded>(n, sb, sx, lambda, local, k, rank, size / k, comm);
+      ignore(equilibrate(n, sb, sx, first, local, k, rank, size / k, comm, ops));
       delete[] idx;
     } else {
       sx = x;
@@ -723,7 +723,7 @@ inline void IterativeMethod::preprocess(const Operator &A, const K *const b, K *
     }
     delete[] local;
   }
-  checkEnlargedMethod(A, k);
+  return 0;
 }
 #endif
 

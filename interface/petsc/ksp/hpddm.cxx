@@ -28,9 +28,10 @@ static PetscBool loadedDL = PETSC_FALSE;
 
 static PetscErrorCode KSPSetFromOptions_HPDDM(KSP ksp, PetscOptionItems PetscOptionsObject)
 {
-  KSP_HPDDM  *data = (KSP_HPDDM *)ksp->data;
-  PetscInt    i, j;
-  PetscMPIInt size;
+  KSP_HPDDM     *data = (KSP_HPDDM *)ksp->data;
+  PetscInt       i, j;
+  PetscMPIInt    size;
+  PetscPrecision precision = data->precision;
 
   PetscFunctionBegin;
   PetscOptionsHeadBegin(PetscOptionsObject, "KSPHPDDM options, cf. https://github.com/hpddm/hpddm");
@@ -42,6 +43,7 @@ static PetscErrorCode KSPSetFromOptions_HPDDM(KSP ksp, PetscOptionItems PetscOpt
   PetscCheck(data->precision != PETSC_PRECISION___FLOAT128 || PetscDefined(HAVE_REAL___FLOAT128), PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP_SYS, "Unsupported %s precision", PetscPrecisionTypes[data->precision]);
   PetscCheck(std::abs(data->precision - PETSC_SCALAR_PRECISION) <= 1, PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "Unsupported mixed %s and %s precisions", PetscPrecisionTypes[data->precision], PetscPrecisionTypes[PETSC_SCALAR_PRECISION]);
   PetscCheck(data->precision != PETSC_PRECISION_INVALID && data->precision != PETSC_PRECISION_BFLOAT16, PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "Unsupported PetscPrecision %s", PetscPrecisionTypes[data->precision]);
+  if (data->op && precision != data->precision) data->op->destroy();
   static_assert(PETSC_PRECISION___FP16 == PETSC_PRECISION_SINGLE - 1 && PETSC_PRECISION_SINGLE == PETSC_PRECISION_DOUBLE - 1 && PETSC_PRECISION_DOUBLE == PETSC_PRECISION___FLOAT128 - 1, "");
   if (data->cntl[0] != HPDDM_KRYLOV_METHOD_NONE) {
     if (data->cntl[0] != HPDDM_KRYLOV_METHOD_BCG && data->cntl[0] != HPDDM_KRYLOV_METHOD_BFBCG) {
@@ -326,8 +328,7 @@ PetscErrorCode KSPHPDDMConvergenceUpdate_Private(KSP ksp, PetscInt it, const Pet
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-template <PetscMemType type = PETSC_MEMTYPE_HOST>
-static inline PetscErrorCode KSPSolve_HPDDM_Private(KSP ksp, const PetscScalar *b, PetscScalar *x, PetscInt n)
+static inline PetscErrorCode KSPSolve_HPDDM_Private(KSP ksp, const PetscScalar *b, PetscScalar *x, PetscInt n, PetscMemType type = PETSC_MEMTYPE_HOST)
 {
   KSP_HPDDM       *data = (KSP_HPDDM *)ksp->data;
   const PetscCount N    = static_cast<PetscCount>(data->op->getDof()) * n;
@@ -348,10 +349,10 @@ static inline PetscErrorCode KSPSolve_HPDDM_Private(KSP ksp, const PetscScalar *
 #endif
 
   PetscFunctionBegin;
-  if (PetscDefined(HAVE_CUDA)) {
+  if (PetscDefined(HAVE_CUDA) || PetscDefined(HAVE_HIP)) {
     Mat                                                A;
     VecType                                            vtype;
-    std::initializer_list<std::string>                 list = {VECCUDA, VECSEQCUDA, VECMPICUDA};
+    std::initializer_list<std::string>                 list = {VECCUDA, VECSEQCUDA, VECMPICUDA, VECHIP, VECSEQHIP, VECMPIHIP};
     std::initializer_list<std::string>::const_iterator it;
 
     PetscCall(KSPGetOperators(ksp, &A, nullptr));
@@ -371,66 +372,55 @@ static inline PetscErrorCode KSPSolve_HPDDM_Private(KSP ksp, const PetscScalar *
       }
     } else PetscCall(PetscInfo(ksp, "Using a special \"converged\" callback, be careful, it is used in KSPHPDDM to track blocks of residuals\n"));
   }
+#if PetscDefined(HAVE_CUPM)
+  if (PetscMemTypeHost(type) && (data->cntl[0] == HPDDM_KRYLOV_METHOD_GCRODR || data->cntl[0] == HPDDM_KRYLOV_METHOD_BGCRODR)) PetscCall(data->op->setRecycleMemType(PETSC_MEMTYPE_HOST));
+#endif
   /* initial guess is always nonzero with recycling methods if there is a deflation subspace available */
   if ((data->cntl[0] == HPDDM_KRYLOV_METHOD_GCRODR || data->cntl[0] == HPDDM_KRYLOV_METHOD_BGCRODR) && data->op->storage()) ksp->guess_zero = PETSC_FALSE;
   ksp->its    = 0;
   ksp->reason = KSP_CONVERGED_ITERATING;
-  if (data->precision > PETSC_SCALAR_PRECISION) { /* Krylov basis stored in higher precision than PetscScalar */
+  if (PetscMemTypeDevice(type)) {
+    PetscCheck(data->precision == PETSC_PRECISION_SINGLE || data->precision == PETSC_PRECISION_DOUBLE, PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "Device Krylov bases support single and double precision"); // LCOV_EXCL_LINE
+#if PetscDefined(HAVE_CUDA) && PetscDefined(HAVE_HPDDM)
+    if (PetscMemTypeCUDA(type)) PetscCall(KSPSolve_HPDDM_CUDA_Private(data, b, x, n, PetscObjectComm((PetscObject)ksp)));
+    else
+#endif
+#if PetscDefined(HAVE_HIP) && PetscDefined(HAVE_HPDDM)
+      if (PetscMemTypeHIP(type))
+      PetscCall(KSPSolve_HPDDM_HIP_Private(data, b, x, n, PetscObjectComm((PetscObject)ksp)));
+    else
+#endif
+      SETERRQ(PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "No KSPHPDDM device implementation for %s memory in this build", PetscMemTypeToString(type)); // LCOV_EXCL_LINE
+  } else if (data->precision > PETSC_SCALAR_PRECISION) { /* Krylov basis stored in higher precision than PetscScalar */
 #if !PetscDefined(USE_REAL_DOUBLE) || PetscDefined(HAVE_F2CBLASLAPACK___FLOAT128_BINDINGS)
-    if (type == PETSC_MEMTYPE_HOST) {
-      PetscCall(PetscMalloc2(N, high, N, high + 1));
-      HPDDM::copy_n(b, N, high[0]);
-      HPDDM::copy_n(x, N, high[1]);
-      PetscCall(HPDDM::IterativeMethod::solve(*data->op, high[0], high[1], n, PetscObjectComm((PetscObject)ksp)));
-      HPDDM::copy_n(high[1], N, x);
-      PetscCall(PetscFree2(high[0], high[1]));
-    } else {
-      PetscCheck(PetscDefined(HAVE_CUDA) && PetscDefined(USE_REAL_SINGLE), PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "CUDA in PETSc has no support for precisions other than single or double"); // LCOV_EXCL_LINE
-      PetscCheck(PetscDefined(HAVE_HPDDM), PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "No CUDA support with --download-hpddm from SLEPc");
-  #if PetscDefined(HAVE_CUDA) && PetscDefined(HAVE_HPDDM)
-      PetscCall(KSPSolve_HPDDM_CUDA_Private(data, b, x, n, PetscObjectComm((PetscObject)ksp)));
-  #endif
-    }
+    PetscCall(PetscMalloc2(N, high, N, high + 1));
+    HPDDM::copy_n(b, N, high[0]);
+    HPDDM::copy_n(x, N, high[1]);
+    PetscCall(HPDDM::IterativeMethod::solve(*data->op, high[0], high[1], n, PetscObjectComm((PetscObject)ksp)));
+    HPDDM::copy_n(high[1], N, x);
+    PetscCall(PetscFree2(high[0], high[1]));
 #else
     PetscCheck(data->precision != PETSC_PRECISION___FLOAT128, PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "Reconfigure with --download-f2cblaslapack --with-f2cblaslapack-float128-bindings"); // LCOV_EXCL_LINE
 #endif
   } else if (data->precision < PETSC_SCALAR_PRECISION) { /* Krylov basis stored in lower precision than PetscScalar */
 #if !PetscDefined(USE_REAL_SINGLE) || PetscDefined(HAVE_F2CBLASLAPACK___FP16_BINDINGS)
-    if (type == PETSC_MEMTYPE_HOST) {
-      PetscCall(PetscMalloc1(N, low));
-      low[1] = reinterpret_cast<PetscDownscaled *>(x);
-      std::copy_n(b, N, low[0]);
-      for (PetscCount i = 0; i < N; ++i) low[1][i] = x[i];
-      PetscCall(HPDDM::IterativeMethod::solve(*data->op, low[0], low[1], n, PetscObjectComm((PetscObject)ksp)));
+    PetscCall(PetscMalloc1(N, low));
+    low[1] = reinterpret_cast<PetscDownscaled *>(x);
+    std::copy_n(b, N, low[0]);
+    for (PetscCount i = 0; i < N; ++i) low[1][i] = x[i];
+    PetscCall(HPDDM::IterativeMethod::solve(*data->op, low[0], low[1], n, PetscObjectComm((PetscObject)ksp)));
   #if !PetscDefined(USE_COMPLEX)
-      for (PetscCount i = N; i-- > 0;) x[i] = static_cast<PetscScalar>(low[1][i]);
+    for (PetscCount i = N; i-- > 0;) x[i] = static_cast<PetscScalar>(low[1][i]);
   #else
-      x_r = reinterpret_cast<PetscAliasedReal *>(x), low_r = reinterpret_cast<PetscDownscaledReal *>(x_r);
-      for (PetscCount i = 2 * N; i-- > 0;) x_r[i] = static_cast<PetscReal>(low_r[i]);
+    x_r = reinterpret_cast<PetscAliasedReal *>(x), low_r = reinterpret_cast<PetscDownscaledReal *>(x_r);
+    for (PetscCount i = 2 * N; i-- > 0;) x_r[i] = static_cast<PetscReal>(low_r[i]);
   #endif
-      PetscCall(PetscFree(low[0]));
-    } else {
-      PetscCheck(PetscDefined(HAVE_CUDA) && PetscDefined(USE_REAL_DOUBLE), PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "CUDA in PETSc has no support for precisions other than single or double"); // LCOV_EXCL_LINE
-      PetscCheck(PetscDefined(HAVE_HPDDM), PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "No CUDA support with --download-hpddm from SLEPc");
-  #if PetscDefined(HAVE_CUDA) && PetscDefined(HAVE_HPDDM)
-      PetscCall(KSPSolve_HPDDM_CUDA_Private(data, b, x, n, PetscObjectComm((PetscObject)ksp)));
-  #endif
-    }
+    PetscCall(PetscFree(low[0]));
 #else
     PetscCheck(data->precision != PETSC_PRECISION___FP16, PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "Reconfigure with --download-f2cblaslapack --with-f2cblaslapack-fp16-bindings"); // LCOV_EXCL_LINE
 #endif
   } else { /* Krylov basis stored in the same precision as PetscScalar */
-    if (type == PETSC_MEMTYPE_HOST) PetscCall(HPDDM::IterativeMethod::solve(*data->op, b, x, n, PetscObjectComm((PetscObject)ksp)));
-    else {
-      PetscCheck(PetscDefined(USE_REAL_SINGLE) || PetscDefined(USE_REAL_DOUBLE), PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "CUDA in PETSc has no support for precisions other than single or double"); // LCOV_EXCL_LINE
-#if PetscDefined(HAVE_CUDA)
-  #if PetscDefined(HAVE_HPDDM)
-      PetscCall(KSPSolve_HPDDM_CUDA_Private(data, b, x, n, PetscObjectComm((PetscObject)ksp)));
-  #else
-      SETERRQ(PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "No CUDA support with --download-hpddm from SLEPc"); // LCOV_EXCL_LINE
-  #endif
-#endif
-    }
+    PetscCall(HPDDM::IterativeMethod::solve(*data->op, b, x, n, PetscObjectComm((PetscObject)ksp)));
   }
   if (!ksp->reason) { /* KSPConvergedDefault() is still returning 0 (= KSP_CONVERGED_ITERATING) */
     if (ksp->its >= ksp->max_it) ksp->reason = KSP_DIVERGED_ITS;
@@ -458,11 +448,7 @@ static PetscErrorCode KSPSolve_HPDDM(KSP ksp)
   PetscCall(VecGetArrayReadAndMemType(ksp->vec_rhs, &b, type + 1));
   PetscCheck(type[0] == type[1], PetscObjectComm((PetscObject)A), PETSC_ERR_ARG_INCOMP, "Right-hand side and solution vectors must have the same PetscMemType, %s != %s", PetscMemTypeToString(type[0]), PetscMemTypeToString(type[1]));
   if (!flg) {
-    if (PetscMemTypeCUDA(type[0])) PetscCall(KSPSolve_HPDDM_Private<PETSC_MEMTYPE_CUDA>(ksp, b, x, 1));
-    else {
-      PetscCheck(PetscMemTypeHost(type[0]), PetscObjectComm((PetscObject)A), PETSC_ERR_SUP, "PetscMemType (%s) is neither PETSC_MEMTYPE_HOST nor PETSC_MEMTYPE_CUDA", PetscMemTypeToString(type[0]));
-      PetscCall(KSPSolve_HPDDM_Private(ksp, b, x, 1));
-    }
+    PetscCall(KSPSolve_HPDDM_Private(ksp, b, x, 1, type[0]));
   } else {
     PetscCheck(PetscMemTypeHost(type[0]), PetscObjectComm((PetscObject)A), PETSC_ERR_SUP, "PetscMemType (%s) is not PETSC_MEMTYPE_HOST", PetscMemTypeToString(type[0]));
     PetscCall(MatKAIJGetScaledIdentity(A, &flg));
@@ -549,10 +535,11 @@ static PetscErrorCode KSPHPDDMSetDeflationMat_HPDDM(KSP ksp, Mat U)
 {
   KSP_HPDDM            *data = (KSP_HPDDM *)ksp->data;
   HPDDM::PETScOperator *op   = data->op;
-  Mat                   A;
+  Mat                   A, view;
   const PetscScalar    *array;
   PetscScalar          *copy;
-  PetscInt              m1, M1, m2, M2, n2, N2, ldu;
+  PetscInt              m1, M1, m2, M2, n2, N2;
+  PetscMemType          type;
   PetscBool             match;
 
   PetscFunctionBegin;
@@ -568,14 +555,19 @@ static PetscErrorCode KSPHPDDMSetDeflationMat_HPDDM(KSP ksp, Mat U)
   PetscCall(MatGetSize(A, &M1, nullptr));
   PetscCall(MatGetSize(U, &M2, &N2));
   PetscCheck(m1 == m2 && M1 == M2, PETSC_COMM_SELF, PETSC_ERR_ARG_SIZ, "Cannot use a deflation space with (m2,M2) = (%" PetscInt_FMT ",%" PetscInt_FMT ") for a linear system with (m1,M1) = (%" PetscInt_FMT ",%" PetscInt_FMT ")", m2, M2, m1, M1);
-  PetscCall(PetscObjectTypeCompareAny((PetscObject)U, &match, MATSEQDENSE, MATMPIDENSE, ""));
+  PetscCall(PetscObjectBaseTypeCompareAny((PetscObject)U, &match, MATSEQDENSE, MATMPIDENSE, ""));
   PetscCheck(match, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "Provided deflation space not stored in a dense Mat");
-  PetscCall(MatDenseGetArrayRead(U, &array));
+  PetscCall(MatDenseGetArrayReadAndMemType(U, &array, &type));
+  PetscCall(MatDenseRestoreArrayReadAndMemType(U, &array));
+#if PetscDefined(HAVE_CUPM)
+  op->destroy();
+  PetscCall(op->setRecycleMemType(type));
+#endif
   copy = op->allocate(m2, 1, N2);
   PetscCheck(copy, PETSC_COMM_SELF, PETSC_ERR_POINTER, "Memory allocation error");
-  PetscCall(MatDenseGetLDA(U, &ldu));
-  HPDDM::Wrapper<PetscScalar>::omatcopy<'N'>(N2, m2, array, ldu, copy, m2);
-  PetscCall(MatDenseRestoreArrayRead(U, &array));
+  PetscCall(MatCreateDenseWithMemType(PetscObjectComm((PetscObject)U), type, m2, n2, M2, N2, PETSC_DECIDE, copy, &view));
+  PetscCall(MatCopy(U, view, SAME_NONZERO_PATTERN));
+  PetscCall(MatDestroy(&view));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -583,10 +575,10 @@ static PetscErrorCode KSPHPDDMGetDeflationMat_HPDDM(KSP ksp, Mat *U)
 {
   KSP_HPDDM            *data = (KSP_HPDDM *)ksp->data;
   HPDDM::PETScOperator *op   = data->op;
-  Mat                   A;
-  const PetscScalar    *array;
-  PetscScalar          *copy;
+  Mat                   A, view;
+  PetscScalar          *array;
   PetscInt              m1, M1, N2;
+  PetscMemType          type = PETSC_MEMTYPE_HOST;
 
   PetscFunctionBegin;
   if (!op) {
@@ -595,17 +587,25 @@ static PetscErrorCode KSPHPDDMGetDeflationMat_HPDDM(KSP ksp, Mat *U)
   }
   PetscCheck(op, PetscObjectComm((PetscObject)ksp), PETSC_ERR_PLIB, "HPDDM operator not initialized by KSPSetUp()");
   PetscCheck(data->precision == PETSC_SCALAR_PRECISION, PetscObjectComm((PetscObject)ksp), PETSC_ERR_SUP, "%s != %s", PetscPrecisionTypes[data->precision], PetscPrecisionTypes[PETSC_SCALAR_PRECISION]);
+#if PetscDefined(HAVE_CUPM)
+  array = op->storage(&type);
+#else
   array = op->storage();
-  N2    = op->k().first * op->k().second;
+#endif
+  N2 = op->k().first * op->k().second;
   if (!array) *U = nullptr;
   else {
     PetscCall(KSPGetOperators(ksp, &A, nullptr));
     PetscCall(MatGetLocalSize(A, &m1, nullptr));
     PetscCall(MatGetSize(A, &M1, nullptr));
-    PetscCall(MatCreateDense(PetscObjectComm((PetscObject)ksp), m1, PETSC_DECIDE, M1, N2, nullptr, U));
-    PetscCall(MatDenseGetArrayWrite(*U, &copy));
-    PetscCall(PetscArraycpy(copy, array, m1 * N2));
-    PetscCall(MatDenseRestoreArrayWrite(*U, &copy));
+    PetscCall(MatCreateDenseWithMemType(PetscObjectComm((PetscObject)ksp), type, m1, PETSC_DECIDE, M1, N2, PETSC_DECIDE, array, &view));
+    if (PetscMemTypeDevice(type)) {
+      PetscCall(MatConvert(view, MATDENSE, MAT_INPLACE_MATRIX, &view));
+      *U = view;
+    } else {
+      PetscCall(MatDuplicate(view, MAT_COPY_VALUES, U));
+      PetscCall(MatDestroy(&view));
+    }
   }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -633,11 +633,7 @@ static PetscErrorCode KSPMatSolve_HPDDM(KSP ksp, Mat B, Mat X)
   PetscCall(MatDenseGetArrayAndMemType(X, &x, type));
   PetscCall(MatDenseGetArrayReadAndMemType(B, &b, type + 1));
   PetscCheck(type[0] == type[1], PetscObjectComm((PetscObject)A), PETSC_ERR_ARG_INCOMP, "Right-hand side and solution matrices must have the same PetscMemType, %s != %s", PetscMemTypeToString(type[0]), PetscMemTypeToString(type[1]));
-  if (PetscMemTypeCUDA(type[0])) PetscCall(KSPSolve_HPDDM_Private<PETSC_MEMTYPE_CUDA>(ksp, b, x, n));
-  else {
-    PetscCheck(PetscMemTypeHost(type[0]), PetscObjectComm((PetscObject)A), PETSC_ERR_SUP, "PetscMemType (%s) is neither PETSC_MEMTYPE_HOST nor PETSC_MEMTYPE_CUDA", PetscMemTypeToString(type[0]));
-    PetscCall(KSPSolve_HPDDM_Private(ksp, b, x, n));
-  }
+  PetscCall(KSPSolve_HPDDM_Private(ksp, b, x, n, type[0]));
   PetscCall(MatDenseRestoreArrayReadAndMemType(B, &b));
   PetscCall(MatDenseRestoreArrayAndMemType(X, &x));
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -760,6 +756,10 @@ static PetscErrorCode KSPHPDDMGetType_HPDDM(KSP ksp, KSPHPDDMType *type)
    Notes:
    With the default convergence test, the pseudo-block GMRES, CG, and GCRODR methods test each
    right-hand side against its own tolerance and stop updating converged columns. These methods support `KSPConvergedDefaultSetUIRNorm()` and `KSPConvergedDefaultSetUMIRNorm()`.
+
+   At native scalar precision, GMRES, BGMRES, GCRODR, BGCRODR, CG, BCG, BFBCG (without Krylov-space enlargement), and PREONLY use CUDA or HIP vector storage
+   with device inputs. GCRODR and BGCRODR retain the recycle space on the device across solves. The block and recycling methods factor small projected matrices
+   on the host. Mixed-precision solves use host Krylov vectors with PETSc operators on the selected backend. The `-info` option reports the path used by a device solve.
 
 .seealso: [](ch_ksp), [](sec_flexibleksp), `KSPCreate()`, `KSPSetType()`, `KSPType`, `KSP`, `KSPGMRES`, `KSPCG`, `KSPLGMRES`, `KSPDGMRES`
 M*/
