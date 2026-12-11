@@ -473,8 +473,14 @@ public:
       next.allocate(static_cast<int>(rows), dim.first, dim.second);
       std::swap(storage_, next.storage_);
     }
+    convert<From, To>(src, reinterpret_cast<To *>(storage()), count);
+  }
+
+protected:
+  template <class From, class To>
+  static void convert(const unsigned char *src, To *dst, std::size_t count)
+  {
     // Load each component before narrowing in place. The next solve recomputes the image of the basis.
-    To *dst = reinterpret_cast<To *>(storage());
     for (std::size_t i = 0; i < count; ++i) {
       From value;
       std::memcpy(&value, src + i * sizeof(From), sizeof(From));

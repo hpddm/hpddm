@@ -131,7 +131,7 @@ struct Blas {
   static void axpy(const int *const, const K *const, const K *const, const int *const, K *const, const int *const);
   template <class U, class V,
             std::enable_if_t<!(std::is_same<U, V>::value && std::is_same<U, K>::value && std::is_same<V, K>::value)
-  #if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__))
+  #if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__) || defined(__HIPCC__))
                              && !std::is_same<U, __complex128>::value
   #endif
                              > * = nullptr>
@@ -139,7 +139,7 @@ struct Blas {
   {
     for (int i = 0, j = 0, k = 0; i < *n; ++i, j += *incx, k += *incy) y[k] += static_cast<V>(static_cast<U>(*a) * x[j]);
   }
-  #if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__))
+  #if defined(PETSC_HAVE_REAL___FLOAT128) && !defined(PETSC_SKIP_REAL___FLOAT128) && !(defined(__NVCC__) || defined(__CUDACC__) || defined(__HIPCC__))
   template <class U, class V,
             std::enable_if_t<!(std::is_same<U, V>::value && std::is_same<U, K>::value && std::is_same<V, K>::value) && std::is_same<U, __complex128>::value> * =
               nullptr>
