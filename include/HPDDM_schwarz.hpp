@@ -859,7 +859,6 @@ public:
       else PetscCall(VecGetArray(levels[0]->D, reinterpret_cast<PetscScalar **>(&d)));
       d_ = d;
       PetscCall(ISGetIndices(is, &ptr));
-      std::vector<std::pair<PetscInt, PetscInt>> v;
       if (ismatis) {
         PetscCall(MatISGetLocalToGlobalMapping(N, &l2g, nullptr));
         PetscCall(ISLocalToGlobalMappingGetBlockSize(l2g, &bs));
@@ -875,9 +874,6 @@ public:
         for (PetscInt i = 0; i < Subdomain<K>::dof_ / bs; ++i) idx[i] = ptr[static_cast<std::ptrdiff_t>(i) * bs] / bs;
         PetscCall(ISLocalToGlobalMappingCreate(PetscObjectComm((PetscObject)levels[0]->ksp), bs, Subdomain<K>::dof_ / bs, idx, PETSC_OWN_POINTER, &l2g));
       }
-      v.reserve(Subdomain<K>::dof_ / bs);
-      for (PetscInt i = 0; i < Subdomain<K>::dof_; i += bs) v.emplace_back(ptr[i], i);
-      std::sort(v.begin(), v.end());
       PetscInt   nproc;
       PetscInt  *procs;
       PetscInt  *numprocs;
@@ -891,6 +887,10 @@ public:
       Subdomain<K>::buff_ = new K *[2 * Subdomain<K>::map_.size()]();
       Subdomain<K>::rq_   = new MPI_Request[2 * Subdomain<K>::map_.size()];
       if (ismatis) {
+        std::vector<std::pair<PetscInt, PetscInt>> v;
+        v.reserve(Subdomain<K>::dof_ / bs);
+        for (PetscInt i = 0; i < Subdomain<K>::dof_; i += bs) v.emplace_back(ptr[i], i);
+        std::sort(v.begin(), v.end());
         std::fill_n(d, Subdomain<K>::dof_, 0.0);
         std::unordered_map<PetscInt, std::unordered_set<PetscInt>> boundary;
         const PetscInt                                            *idx;
@@ -1699,12 +1699,12 @@ public:
 
     PetscFunctionBeginUser;
     static_assert(!excluded, "Not implemented");
-    if (!std::is_same<PetscScalar, PetscReal>::value) {
-      PetscCall(VecGetArray(out, &array));
-      PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array));
-      PetscCall(VecRestoreArray(out, &array));
-    } else if (super::ev_) PetscCall(VecPointwiseMult(out, out, D)); // out = D out
     if (super::ev_) {
+      if (!std::is_same<PetscScalar, PetscReal>::value) {
+        PetscCall(VecGetArray(out, &array));
+        PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array));
+        PetscCall(VecRestoreArray(out, &array));
+      } else PetscCall(VecPointwiseMult(out, out, D)); // out = D out
       PetscCall(MatDenseGetColumnVecWrite(super::uc_, 0, &X));
       if (trans == 'T') PetscCall(MatMultTranspose(super::ev_, out, X)); // X = ev_^T D out
       else PetscCall(MatMultHermitianTranspose(super::ev_, out, X));
@@ -1719,14 +1719,14 @@ public:
       PetscCall(MatDenseGetColumnVecRead(super::uc_, 0, &X));
       PetscCall(MatMult(super::ev_, X, out)); // out = ev_ E \ ev_^T D out
       PetscCall(MatDenseRestoreColumnVecRead(super::uc_, 0, &X));
+      if (!std::is_same<PetscScalar, PetscReal>::value) {
+        PetscCall(VecGetArray(out, &array));
+        if (trans == 'T')
+          for (PetscInt i = 0; i < Subdomain<K>::dof_; ++i) array[i] = Wrapper<K>::conj(array[i]) * (d_ ? d_[i] : Wrapper<underlying_type<K>>::d_1);
+        else PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array));
+        PetscCall(VecRestoreArray(out, &array));
+      } else PetscCall(VecPointwiseMult(out, out, D)); // out = D ev_ E \ ev_^T D out
     } else PetscCall(VecSet(out, 0.0));
-    if (!std::is_same<PetscScalar, PetscReal>::value) {
-      PetscCall(VecGetArray(out, &array));
-      if (trans == 'T')
-        for (PetscInt i = 0; i < Subdomain<K>::dof_; ++i) array[i] = Wrapper<K>::conj(array[i]) * (d_ ? d_[i] : Wrapper<underlying_type<K>>::d_1);
-      else PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array));
-      PetscCall(VecRestoreArray(out, &array));
-    } else if (super::ev_) PetscCall(VecPointwiseMult(out, out, D)); // out = D ev_ E \ ev_^T D out
     PetscFunctionReturn(PETSC_SUCCESS);
   }
   template <bool excluded, char trans = 'N'>
@@ -1741,15 +1741,15 @@ public:
     static_assert(!excluded, "Not implemented");
     PetscCall(MatGetSize(out, nullptr, &mu));
     PetscCall(MatDenseGetLocalMatrix(out, &Y));
-    if (!std::is_same<PetscScalar, PetscReal>::value) {
-      PetscCall(MatDenseGetLDA(out, &lda));
-      PetscCheck(lda == Subdomain<K>::dof_, PetscObjectComm((PetscObject)out), PETSC_ERR_SUP,
-                 "Leading dimension of Mat different than the number of local unknowns");
-      PetscCall(MatDenseGetArray(Y, &array));
-      PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
-      PetscCall(MatDenseRestoreArray(Y, &array));
-    } else if (super::ev_) PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D Y
     if (super::ev_) {
+      if (!std::is_same<PetscScalar, PetscReal>::value) {
+        PetscCall(MatDenseGetLDA(out, &lda));
+        PetscCheck(lda == Subdomain<K>::dof_, PetscObjectComm((PetscObject)out), PETSC_ERR_SUP,
+                   "Leading dimension of Mat different than the number of local unknowns");
+        PetscCall(MatDenseGetArray(Y, &array));
+        PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
+        PetscCall(MatDenseRestoreArray(Y, &array));
+      } else PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D Y
       PetscCall(MatDenseGetSubMatrix(super::uc_, 0, local, 0, mu, &X));
       if (trans != 'T') PetscCall(MatConjugate(Y));
       PetscCall(MatTransposeMatMult(super::ev_, Y, MAT_REUSE_MATRIX, PETSC_DETERMINE, &X)); // X = ev_^T D Y
@@ -1764,16 +1764,16 @@ public:
       if (trans == 'T') PetscCall(MatConjugate(X));
       PetscCall(MatMatMult(super::ev_, X, MAT_REUSE_MATRIX, PETSC_DETERMINE, &Y)); // Y = ev_ E \ ev_^T D Y
       PetscCall(MatDenseRestoreSubMatrix(super::uc_, &X));
+      if (!std::is_same<PetscScalar, PetscReal>::value) {
+        PetscCall(MatDenseGetArray(Y, &array));
+        if (trans == 'T') {
+          for (unsigned short nu = 0; nu < mu; ++nu)
+            for (PetscInt i = 0; i < Subdomain<K>::dof_; ++i)
+              array[i + nu * Subdomain<K>::dof_] = Wrapper<K>::conj(array[i + nu * Subdomain<K>::dof_]) * (d_ ? d_[i] : Wrapper<underlying_type<K>>::d_1);
+        } else PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
+        PetscCall(MatDenseRestoreArray(Y, &array));
+      } else PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D ev_ E \ ev_^T D Y
     } else PetscCall(MatZeroEntries(Y));
-    if (!std::is_same<PetscScalar, PetscReal>::value) {
-      PetscCall(MatDenseGetArray(Y, &array));
-      if (trans == 'T') {
-        for (unsigned short nu = 0; nu < mu; ++nu)
-          for (PetscInt i = 0; i < Subdomain<K>::dof_; ++i)
-            array[i + nu * Subdomain<K>::dof_] = Wrapper<K>::conj(array[i + nu * Subdomain<K>::dof_]) * (d_ ? d_[i] : Wrapper<underlying_type<K>>::d_1);
-      } else PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
-      PetscCall(MatDenseRestoreArray(Y, &array));
-    } else if (super::ev_) PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D ev_ E \ ev_^T D Y
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 #endif
