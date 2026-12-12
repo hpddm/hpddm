@@ -150,6 +150,7 @@ int main(int argc, char **argv)
     }
     delete[] storage;
     if (recycle) {
+      A.exchange<true>(sol, mu);
       const std::vector<K> guess(sol, sol + static_cast<std::ptrdiff_t>(mu) * ndof);
       if (!A.recycling()) status = 1;
       if (HPDDM::IterativeMethod::solve(A, f, sol, mu, A.getCommunicator()) != 0 || !std::equal(guess.begin(), guess.end(), sol)) status = 1;
