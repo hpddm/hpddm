@@ -1524,9 +1524,8 @@ public:
   }
   static PetscErrorCode next(Mat *A, Mat *N, PetscInt i, PetscInt *const n, PC_HPDDM_Level **const levels)
   {
-    Mat            P;
-    PetscInt       rstart, rend;
-    PetscErrorCode ierr;
+    Mat      P;
+    PetscInt rstart, rend;
 
     PetscFunctionBeginUser;
     if (A && *A) PetscValidHeaderSpecific(*A, MAT_CLASSID, 1);
@@ -1538,19 +1537,19 @@ public:
   #endif
     char fail[2]{};
     if (levels[i - 1]->P) {
-      ierr = levels[i - 1]->P->buildTwo(levels[i - 1]->P->getCommunicator(), *A, i - 1, *n, levels);
-      if (ierr != PETSC_ERR_ARG_WRONG && levels[i]->ksp) {
+      PetscCall(levels[i - 1]->P->buildTwo(levels[i - 1]->P->getCommunicator(), *A, i - 1, *n, levels));
+      if (!levels[i - 1]->P->co_) fail[0] = 1;
+      else if (i + 1 < *n && levels[i]->ksp) {
         PetscCall(KSPGetOperators(levels[i]->ksp, &P, nullptr));
         PetscCall(MatGetOwnershipRange(P, &rstart, &rend));
         if (rstart == rend) fail[1] = 1;
       }
-    } else ierr = PetscErrorCode(PETSC_SUCCESS);
-    fail[0] = (ierr == PETSC_ERR_ARG_WRONG ? 1 : 0);
-    PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, fail, 2, MPI_CHAR, MPI_MAX, PetscObjectComm((PetscObject)levels[0]->ksp)));
+    }
+    if (*n > 2) PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, fail, 2, MPI_CHAR, MPI_MAX, PetscObjectComm((PetscObject)levels[0]->ksp)));
     if (fail[0]) { /* building level i + 1 failed because there was no deflation vector */
       *n = i;
       if (i > 1 && N) PetscCall(MatDestroy(N));
-    } else PetscCall(ierr);
+    }
     if (i > 1 && A) PetscCall(MatDestroy(A));
   #if defined(PETSC_USE_LOG)
     if (!levels[0]->parent->log_separate) PetscCall(PetscLogEventEnd(PC_HPDDM_PtAP, levels[i]->ksp, nullptr, nullptr, nullptr));
