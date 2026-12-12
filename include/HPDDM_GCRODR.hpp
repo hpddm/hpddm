@@ -578,12 +578,8 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
   K *const                  tau  = s + mu * ldh;
   underlying_type<K> *const norm = reinterpret_cast<underlying_type<K> *>(tau + m[0] * N);
   bool                      allocate;
-  HPDDM_CALL(initializeNorm<excluded>(A, id[1], b, x, *v, n, Ax, norm, mu, m[1], allocate));
-  ignore(MPI_Allreduce(MPI_IN_PLACE, norm, mu / m[1], Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
-  for (unsigned short nu = 0; nu < mu / m[1]; ++nu) {
-    norm[nu] = HPDDM::sqrt(norm[nu]);
-    if (norm[nu] < underlying_type<K>(HPDDM_EPS)) norm[nu] = 1.0;
-  }
+  underlying_type<K>       *rhs = reinterpret_cast<underlying_type<K> *>(s);
+  HPDDM_CALL(initializeNorm<excluded>(A, id[1], b, x, *v, n, Ax, rhs, mu, m[1], allocate));
   HPDDM_IT(j, A)      = 1;
   short      dim      = mu * m[0];
   int *const piv      = static_cast<underlying_type<K>>(tol[0]) < underlying_type<K>(-0.9) ? nullptr : new int[mu];
@@ -597,6 +593,31 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
         Blas<K>::axpby(mu * n, 1.0, b, 1, -1.0, id[1] == HPDDM_VARIANT_LEFT ? Ax : *v, 1);
       }
       if (id[1] == HPDDM_VARIANT_LEFT) HPDDM_CALL(A.template apply<excluded>(Ax, *v, mu));
+    }
+    if (rhs) {
+      const int                 nrhs    = mu / m[1];
+      underlying_type<K> *const initial = !HPDDM_PETSC && U ? rhs + nrhs : nullptr;
+      if (initial) {
+        for (int nu = 0; nu < nrhs; ++nu) {
+          initial[nu] = 0;
+          for (int i = 0; i < n; ++i) {
+            K r = (*v)[nu * n + i];
+            for (int l = 1; l < m[1]; ++l) r += (*v)[l * n + i];
+            initial[nu] += (d ? d[i] : underlying_type<K>(1.0)) * HPDDM::norm(r);
+          }
+        }
+      }
+      ignore(
+        MPI_Allreduce(MPI_IN_PLACE, rhs, initial ? 2 * nrhs : nrhs, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
+      for (int nu = 0; nu < nrhs; ++nu) {
+        norm[nu] = HPDDM::sqrt(rhs[nu]);
+        if (norm[nu] < underlying_type<K>(HPDDM_EPS)) norm[nu] = 1.0;
+      }
+      if (initial && mu == checkBlockConvergence<5>(0, 0, HPDDM_TOL(tol[1], A), mu, mu, norm, initial, 0, initial, m[1])) {
+        HPDDM_IT(j, A) = 0;
+        break;
+      }
+      rhs = nullptr;
     }
     if (HPDDM_IT(j, A) == 1 && U) {
       K        *pt;

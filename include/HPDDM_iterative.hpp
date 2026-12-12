@@ -138,7 +138,7 @@ private:
   {
     underlying_type<K> *pt   = reinterpret_cast<underlying_type<K> *>(work);
     unsigned short      conv = 0;
-    if (T == 3 || T == 6) {
+    if (!ldh) {
       for (unsigned short nu = 0; nu < mu / t; ++nu) {
         pt[nu] = HPDDM::sqrt(HPDDM::real(res[nu]));
         if (((tol > underlying_type<K>() && (norm[nu] != underlying_type<K>() ? pt[nu] / norm[nu] <= tol : pt[nu] == underlying_type<K>())) ||
