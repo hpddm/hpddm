@@ -24,23 +24,7 @@
 
 #pragma once
 
-#define HPDDM_LAMBDA_F(in, input, inout, output, len, N) \
-  if (len && *len) { \
-    unsigned short *input  = static_cast<unsigned short *>(in); \
-    unsigned short *output = static_cast<unsigned short *>(inout); \
-    output[0]              = std::max(output[0], input[0]); \
-    if (*len > 1) { \
-      output[1] = std::max(output[1], input[1]); \
-      if (*len > 2) { \
-        output[2] = output[2] & input[2]; \
-        if (*len > 3) { \
-          output[3] = output[3] & input[3]; \
-          if (N == 4 && *len > 4) output[4] = output[4] & input[4]; \
-        } \
-      } \
-    } \
-  }
-
+#include <tuple>
 #include "HPDDM_subdomain.hpp"
 #if HPDDM_SCHWARZ || HPDDM_FETI || HPDDM_BDD
   #include "HPDDM_coarse_operator_impl.hpp"
@@ -67,29 +51,6 @@ template <
   class K>
 class Preconditioner : public Subdomain<K> {
 #if HPDDM_SCHWARZ || HPDDM_FETI || HPDDM_BDD || HPDDM_PETSC
-private:
-  #if defined(PETSC_HAVE_MPIUNI) || defined(__MINGW32__)
-  template <unsigned short N>
-  static void
-    #ifdef __MINGW32__
-    __stdcall
-    #endif
-    f(void *in, void *inout, int *len, MPI_Datatype *)
-  {
-    HPDDM_LAMBDA_F(in, input, inout, output, len, N)
-  }
-  #endif
-  template <typename... Types>
-  CoarseOperator *&front(Types &&...)
-  {
-    return co_;
-  }
-  template <typename Type, typename... Types>
-  CoarseOperator *&front(Type &&arg, Types &&...)
-  {
-    return std::forward<Type>(arg);
-  }
-
 protected:
   using co_type = CoarseOperator;
   #if !HPDDM_PETSC
@@ -131,17 +92,15 @@ protected:
     static_assert(std::is_same<typename Prcndtnr::super &, decltype(*this)>::value || std::is_same<typename Prcndtnr::super::super &, decltype(*this)>::value,
                   "Wrong preconditioner");
     typename CoarseOperator::return_type ret{};
-    CoarseOperator                     *&co = front(args...);
-    constexpr unsigned short N = std::is_same<typename Prcndtnr::super &, decltype(*this)>::value || hpddm_method_id<typename Prcndtnr::super>::value == 1 ? 3
-                                                                                                                                                           : 4;
-    unsigned short           allUniform[N + 1];
+    CoarseOperator                     *&co = std::get<Operator::factorize_ ? 0 : 1>(std::tie(co_, args...));
+    constexpr bool schwarz = std::is_same<typename Prcndtnr::super &, decltype(*this)>::value || hpddm_method_id<typename Prcndtnr::super>::value == 1;
+    unsigned short allUniform[4];
     allUniform[0] = Subdomain<K>::map_.size();
     #if !HPDDM_PETSC
     Option              &opt    = *Option::get();
     const std::string    prefix = opt.getPrefix().size() > 0 ? "" : super::prefix();
-    const unsigned short nu = allUniform[1] = allUniform[2] = (sizeof...(Types) == 0 && co
-                                                                 ? co->getLocal()
-                                                                 : opt.val<unsigned short>(prefix + "geneo_nu", opt.set(prefix + "geneo_threshold") ? 0 : 20));
+    const unsigned short nu     = Operator::factorize_ && co ? co->getLocal()
+                                                             : opt.val<unsigned short>(prefix + "geneo_nu", opt.set(prefix + "geneo_threshold") ? 0 : 20);
     #else
     unsigned short nu;
     std::string    prefixC;
@@ -154,41 +113,27 @@ protected:
       unsigned short levelF = std::stoi(prefixF.substr(pos + 7, prefixF.size() - 1));
       if (levelF + 1 == M) prefixC = prefixF.substr(0, pos) + "coarse_";
       else prefixC = prefixF.substr(0, pos + 7) + std::to_string(levelF + 1) + "_";
-      nu = allUniform[1] = allUniform[2] = (sizeof...(Types) == 0 && co ? co->getLocal() : levels[n]->nu);
+      nu = Operator::factorize_ && co ? co->getLocal() : levels[n]->nu;
     }
       #endif
     #endif
-    allUniform[3] = static_cast<unsigned short>(~nu);
-    if (N == 4) allUniform[4] = nu > 0 ? nu : std::numeric_limits<unsigned short>::max();
-    {
-      MPI_Op op;
-    #if defined(PETSC_HAVE_MPIUNI) || defined(__MINGW32__)
-      MPI_Op_create(&f<N>, 1, &op);
-    #else
-      auto f = [](void *in, void *inout, int *len, MPI_Datatype *) -> void{
-                    HPDDM_LAMBDA_F(in, input, inout, output, len, N)};
-      MPI_Op_create(f, 1, &op);
-    #endif
-      MPI_Allreduce(MPI_IN_PLACE, allUniform, N + 1, MPI_UNSIGNED_SHORT, op, comm);
-      MPI_Op_free(&op);
-    }
-    if (nu > 0 || allUniform[2] != 0 || allUniform[3] != std::numeric_limits<unsigned short>::max()) {
+    allUniform[1] = nu;
+    allUniform[2] = static_cast<unsigned short>(~nu);
+    allUniform[3] = nu ? allUniform[2] : 0;
+    MPI_Allreduce(MPI_IN_PLACE, allUniform, HPDDM_PETSC && schwarz ? 3 : 4, MPI_UNSIGNED_SHORT, MPI_MAX, comm);
+    if (allUniform[1]) {
+      const bool uniform[2] = {allUniform[1] == static_cast<unsigned short>(~allUniform[2]), allUniform[1] == static_cast<unsigned short>(~allUniform[3])};
     #if !HPDDM_PETSC
-      const bool uniformity = (N == 3 && opt.set(prefix + "geneo_force_uniformity") && allUniform[1] == static_cast<unsigned short>(~allUniform[3]));
+      const bool force = schwarz && opt.set(prefix + "geneo_force_uniformity") && uniform[1];
     #else
-      bool uniformity = false;
-      {
-        PetscBool flg;
-        PetscBool uniform;
-        PetscCallContinue(PetscOptionsGetBool(nullptr, prefixC.c_str(), "-force_uniformity", &uniform, &flg));
-        if (flg) uniformity = uniform;
-      }
+      PetscBool force = PETSC_FALSE;
+      PetscCallContinue(PetscOptionsGetBool(nullptr, prefixC.c_str(), "-force_uniformity", &force, nullptr));
     #endif
-      if (sizeof...(Types) == 0) {
+      if (Operator::factorize_) {
         delete co;
         co = new CoarseOperator;
       }
-      co->setLocal(uniformity ? allUniform[1] : nu);
+      co->setLocal(force ? allUniform[1] : nu);
     #if !HPDDM_PETSC
       double            construction = MPI_Wtime();
       const std::string prev         = opt.getPrefix();
@@ -216,27 +161,16 @@ protected:
         if (!opt.set("verbosity") && verbosity) opt["verbosity"] = verbosity;
       }
     #endif
-      if ((allUniform[2] == nu && allUniform[3] == static_cast<unsigned short>(~nu)) || uniformity)
-        ret = co->template construction<1, excluded>(Operator(*B, allUniform[0], (allUniform[1] << 12) + allUniform[0],
+      {
+        Operator op(*B, allUniform[0], (allUniform[1] << 12) + allUniform[0],
     #if HPDDM_SLEPC
-                                                              A, levels[n + 1], prefixC,
+                    A, levels[n + 1], prefixC,
     #endif
-                                                              args...),
-                                                     comm);
-      else if (N == 4 && allUniform[2] == 0 && allUniform[3] == static_cast<unsigned short>(~allUniform[4]))
-        ret = co->template construction<2, excluded>(Operator(*B, allUniform[0], (allUniform[1] << 12) + allUniform[0],
-    #if HPDDM_SLEPC
-                                                              A, levels[n + 1], prefixC,
-    #endif
-                                                              args...),
-                                                     comm);
-      else
-        ret = co->template construction<0, excluded>(Operator(*B, allUniform[0], (allUniform[1] << 12) + allUniform[0],
-    #if HPDDM_SLEPC
-                                                              A, levels[n + 1], prefixC,
-    #endif
-                                                              args...),
-                                                     comm);
+                    args...);
+        if (uniform[0] || force) ret = co->template construction<1, excluded>(std::move(op), comm);
+        else if (!schwarz && uniform[1]) ret = co->template construction<2, excluded>(std::move(op), comm);
+        else ret = co->template construction<0, excluded>(std::move(op), comm);
+      }
     #if !HPDDM_PETSC
       if (co->getRank() == 0 && opt.val<char>("verbosity", 0) > 1) {
         std::stringstream ss;
@@ -247,13 +181,7 @@ protected:
                                     to_string(p) + " process" + (p == 1 ? "" : "es") + " (in " + ss.str() + "s)";
         std::cout << line << std::endl;
         std::cout << std::right << std::setw(line.size())
-                  << "(criterion = " +
-                       to_string(
-                         allUniform[2] == nu && allUniform[3] == static_cast<unsigned short>(~nu)
-                           ? nu
-                           : (N == 4 && allUniform[3] == static_cast<unsigned short>(~allUniform[4]) ? -co->getLocal() : (uniformity ? allUniform[1] : 0))) +
-                       ")"
-                  << std::endl;
+                  << "(criterion = " + to_string(uniform[0] || force ? allUniform[1] : (!schwarz && uniform[1] ? -co->getLocal() : 0)) + ")" << std::endl;
         std::cout.unsetf(std::ios_base::adjustfield);
       }
       opt.setPrefix(prev);
@@ -261,9 +189,6 @@ protected:
     } else {
       delete co;
       co = nullptr;
-    #if HPDDM_SLEPC
-      ret = PETSC_ERR_ARG_WRONG;
-    #endif
     }
     return ret;
   }
