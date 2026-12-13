@@ -169,8 +169,7 @@ public:
 #else
     ignore(restriction);
 #endif
-    std::vector<unsigned short> sortable;
-    std::copy(o.begin(), o.end(), std::back_inserter(sortable));
+    std::vector<unsigned short> sortable(o.begin(), o.end());
     map_.reserve(sortable.size());
     std::vector<unsigned short> idx(sortable.size());
     std::iota(idx.begin(), idx.end(), 0);
@@ -482,13 +481,9 @@ public:
       local[rankWorld] = (list ? r.size() : std::distance(first, last));
       std::unordered_set<unsigned int> removed;
       removed.reserve(local[rankWorld]);
-      for (const auto &i : map_)
-        for (const int &j : i.second) {
-          if (d && d[j] < HPDDM_EPS && removed.find(j) == removed.cend() && (!list || list[j] > 0)) {
-            --local[rankWorld];
-            removed.insert(j);
-          }
-        }
+      for (const pairNeighbor &i : map_)
+        for (const int &j : i.second)
+          if (d && d[j] < HPDDM_EPS && (!list || list[j] > 0) && removed.insert(j).second) --local[rankWorld];
       MPI_Allgather(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, local, 1, Wrapper<T>::mpi_type(), communicator_);
       start = std::accumulate(local, local + rankWorld, static_cast<long long>(N == 'F'));
       end   = start + local[rankWorld];
@@ -633,11 +628,8 @@ public:
     if (first != 0 || last != n) {
       if (first != last) {
         if (!out) {
-          unsigned int dof = 0;
-          for (unsigned int i = 0; i < n; ++i) {
-            if (num[i] >= first && num[i] < last) ++dof;
-          }
-          out = new T[dof];
+          const std::size_t dof = std::count_if(num, num + n, [first, last](I value) { return value >= first && value < last; });
+          out                   = new T[dof];
         }
         for (unsigned int i = 0; i < n; ++i) {
           if (num[i] >= first && num[i] < last) {

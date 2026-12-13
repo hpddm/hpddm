@@ -626,21 +626,23 @@ public:
   template <char N = HPDDM_NUMBERING>
   void scaleIntoOverlap(const MatrixCSR<K> *const &A, MatrixCSR<K> *&B) const
   {
-    std::set<unsigned int> intoOverlap;
+    std::vector<unsigned int> intoOverlap;
     for (const pairNeighbor &neighbor : Subdomain<K>::map_)
-      for (unsigned int i : neighbor.second)
-        if (d_[i] > HPDDM_EPS) intoOverlap.insert(i);
+      std::copy_if(neighbor.second.cbegin(), neighbor.second.cend(), std::back_inserter(intoOverlap), [this](unsigned int i) { return d_[i] > HPDDM_EPS; });
+    std::sort(intoOverlap.begin(), intoOverlap.end());
+    intoOverlap.erase(std::unique(intoOverlap.begin(), intoOverlap.end()), intoOverlap.end());
     std::vector<std::vector<std::pair<unsigned int, K>>> tmp(intoOverlap.size());
     unsigned int                                         k, iPrev = 0;
   #ifdef _OPENMP
     #pragma omp parallel for schedule(static, HPDDM_GRANULARITY) reduction(+ : iPrev)
   #endif
     for (k = 0; k < intoOverlap.size(); ++k) {
-      auto it = std::next(intoOverlap.cbegin(), k);
-      tmp[k].reserve(A->ia_[*it + 1] - A->ia_[*it]);
-      for (unsigned int j = A->ia_[*it] - (N == 'F'); j < A->ia_[*it + 1] - (N == 'F'); ++j) {
-        K value = d_[*it] * d_[A->ja_[j] - (N == 'F')] * A->a_[j];
-        if (std::abs(value) > HPDDM_EPS && intoOverlap.find(A->ja_[j] - (N == 'F')) != intoOverlap.cend()) tmp[k].emplace_back(A->ja_[j], value);
+      const unsigned int i = intoOverlap[k];
+      tmp[k].reserve(A->ia_[i + 1] - A->ia_[i]);
+      for (unsigned int j = A->ia_[i] - (N == 'F'); j < A->ia_[i + 1] - (N == 'F'); ++j) {
+        const unsigned int column = A->ja_[j] - (N == 'F');
+        const K            value  = d_[i] * d_[column] * A->a_[j];
+        if (std::abs(value) > HPDDM_EPS && std::binary_search(intoOverlap.cbegin(), intoOverlap.cend(), column)) tmp[k].emplace_back(A->ja_[j], value);
       }
       iPrev += tmp[k].size();
     }

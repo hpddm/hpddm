@@ -127,11 +127,7 @@ public:
          *
          * Parameter:
          *    key            - Key to remove from <Option::opt>. */
-  void remove(const std::string &key)
-  {
-    std::unordered_map<std::string, double>::const_iterator it = opt_.find(prefix_ + key);
-    if (it != opt_.cend()) opt_.erase(it);
-  }
+  void remove(const std::string &key) { opt_.erase(prefix_ + key); }
   /* Function: val
          *  Returns the value of the key given as an argument, or use a default value if the key is not in <Option::opt>. */
   template <class T = double>
@@ -199,21 +195,12 @@ public:
   std::string prefix(const std::string &pre, const bool internal = false) const
   {
     if (!internal && !app_) return {};
-    std::unordered_map<std::string, double>::const_iterator pIt[2];
-    if (internal) {
-      pIt[0] = opt_.cbegin();
-      pIt[1] = opt_.cend();
-    } else {
-      pIt[0] = app_->cbegin();
-      pIt[1] = app_->cend();
-    }
-    const std::string                                       prefix = prefix_ + pre;
-    std::unordered_map<std::string, double>::const_iterator it     = std::find_if(pIt[0], pIt[1], [&](const std::pair<std::string, double> &p) {
-      bool match = std::mismatch(prefix.cbegin(), prefix.cend(), p.first.cbegin()).first == prefix.cend();
-      if (match && p.first.size() > prefix.size() + 1) match = (p.first[prefix.size()] == '#');
-      return match;
-    });
-    if (it != pIt[1]) return it->first.substr(prefix.size() + 1);
+    using Options                   = std::unordered_map<std::string, double>;
+    const Options          &options = internal ? opt_ : *app_;
+    const std::string       prefix  = prefix_ + pre + '#';
+    Options::const_iterator it      = std::find_if(options.cbegin(), options.cend(),
+                                                   [&prefix](const Options::value_type &p) { return p.first.compare(0, prefix.size(), prefix) == 0; });
+    if (it != options.cend()) return it->first.substr(prefix.size());
     else return {};
   }
   /* Function: any_of
@@ -300,7 +287,7 @@ public:
         else {
   #ifndef HPDDM_NO_REGEX
           std::regex words_regex(std::get<0>(tuple).substr(0, del) + "$");
-          return std::sregex_iterator(str.cbegin(), str.cend(), words_regex) != std::sregex_iterator();
+          return std::regex_search(str, words_regex);
   #else
                         return false;
   #endif

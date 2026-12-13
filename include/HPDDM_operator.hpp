@@ -822,9 +822,8 @@ public:
       } else {
         imap.reserve(omap.size());
         const underlying_type<K> *const D = super::D_;
-        std::for_each(omap.cbegin(), omap.cend(), [&D, &imap](const typename Preconditioner::integer_type &i) {
-          if (HPDDM::abs(D[i]) > underlying_type<K>(HPDDM_EPS)) imap.emplace_back(i);
-        });
+        std::copy_if(omap.cbegin(), omap.cend(), std::back_inserter(imap),
+                     [D](const typename Preconditioner::integer_type &i) { return HPDDM::abs(D[i]) > underlying_type<K>(HPDDM_EPS); });
         PetscCallVoid(ISCreateGeneral(PETSC_COMM_SELF, imap.size(), imap.data(), PETSC_USE_POINTER, &is));
       }
       PetscCallVoid(MatCreateSubMatrix(super::A_, is, is, MAT_INITIAL_MATRIX, &(super::C_)));
