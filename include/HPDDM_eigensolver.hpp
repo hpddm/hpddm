@@ -149,7 +149,7 @@ public:
           delete[] *eigenvectors;
         } else uniform = std::uniform_real_distribution<underlying_type<K>>(0.0, 1.0);
         delete[] eigenvectors;
-        std::for_each(basis[nu_], basis[nev - 1] + n_, [&](K &v) { v = uniform(generator); });
+        std::generate(basis[nu_], basis[nev - 1] + n_, [&]() { return uniform(generator); });
         if (Wrapper<K>::is_complex) std::for_each(basis[nu_], basis[nev - 1] + n_, [&](K &v) { imag(v, uniform(generator)); });
         eigenvectors = basis;
         if (nu_ == 0) {

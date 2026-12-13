@@ -652,7 +652,7 @@ protected:
         for (unsigned int i = 0; i < infoRecv.size(); ++i) {
           int index;
           MPI_Waitany(infoRecv.size(), rq, &index, MPI_STATUS_IGNORE);
-          std::for_each(sendIdx + lengths[index], sendIdx + lengths[index + 1], [&overlap](int &j) { overlap.insert(j); });
+          overlap.insert(sendIdx + lengths[index], sendIdx + lengths[index + 1]);
         }
         MPI_Waitall(size - infoRecv.size(), rq + infoRecv.size(), MPI_STATUSES_IGNORE);
       }
@@ -836,7 +836,9 @@ public:
     integer_type *di  = new integer_type[in->dof_ + in->off_ + displs.back() + 1];
     const int     bss = in->bs_ * in->bs_;
     di[0]             = 0;
-    for (unsigned int i = 0; i < in->dof_; ++i) di[i + 1] = di[i] + in->oi_[i + 1] - in->oi_[i] + in->di_[i + 1] - in->di_[i];
+    if (in->dof_)
+      std::transform(in->oi_ + 1, in->oi_ + in->dof_ + 1, in->di_ + 1, di + 1,
+                     [in](integer_type off, integer_type on) { return (off - in->oi_[0]) + (on - in->di_[0]); });
     std::vector<std::vector<std::pair<int, K *>>> to;
     if (S != 'S') {
       to.resize(in->off_);
@@ -1026,10 +1028,8 @@ public:
           }
         }
         MPI_Isend(send.back().first, 2 * p.second.size(), MPI_INT, p.first, 322, in->communicator_, rqSend);
+        send.back().second      = new K[col.size() * (1 + bss)];
         unsigned int accumulate = 0;
-        for (unsigned int i = 0; i < p.second.size(); ++i) accumulate += send.back().first[2 * i] + send.back().first[2 * i + 1];
-        send.back().second = new K[static_cast<std::size_t>(accumulate) * (1 + bss)];
-        accumulate         = 0;
         for (unsigned int i = 0; i < p.second.size(); ++i) {
           std::copy_n(col.cbegin() + accumulate, send.back().first[2 * i], send.back().second + accumulate * (1 + bss));
           std::copy_n(val.cbegin() + accumulate * bss, send.back().first[2 * i] * bss, send.back().second + accumulate * (1 + bss) + send.back().first[2 * i]);
@@ -1126,11 +1126,10 @@ public:
           shift[0] = oa[i].size();
           shift[1] = displs.back();
         } else if (!extra.empty() && (in->off_ || displs.back())) {
-          std::unordered_map<unsigned short, std::tuple<unsigned short, unsigned int, std::vector<unsigned short>>>::const_iterator it = extra.cbegin();
-          while (it != extra.cend()) {
-            if (std::get<1>(it->second) <= i && i < (std::get<1>(it->second) + std::get<0>(it->second))) break;
-            ++it;
-          }
+          using ExtraMap              = std::unordered_map<unsigned short, std::tuple<unsigned short, unsigned int, std::vector<unsigned short>>>;
+          ExtraMap::const_iterator it = std::find_if(extra.cbegin(), extra.cend(), [i](const ExtraMap::value_type &entry) {
+            return std::get<1>(entry.second) <= i && i < (std::get<1>(entry.second) + std::get<0>(entry.second));
+          });
           if (it != extra.cend()) {
             for (const unsigned short &p : std::get<2>(it->second)) {
               for (unsigned int j = 0; j < (in->bs_ > 1 ? 1 : sizes.at(std::make_pair(p, p))); ++j)

@@ -103,13 +103,10 @@ void generate(int rankWorld, int sizeWorld, std::list<int> &o, std::vector<std::
 
     for (unsigned int i = 0; i < sizeWorld; ++i)
       if (i != rankWorld) {
-        std::vector<unsigned int> neighborIdx;
-        for (unsigned int k = 0; k < Mat->n_; ++k) {
-          if (indicator[i * Mat->n_ + k] > 0.0) neighborIdx.push_back(k);
-        }
         std::vector<int> intersection;
         intersection.reserve(ndof);
-        std::set_intersection(idx.cbegin(), idx.cend(), neighborIdx.cbegin(), neighborIdx.cend(), back_inserter(intersection));
+        std::copy_if(idx.cbegin(), idx.cend(), std::back_inserter(intersection),
+                     [&](unsigned int k) { return indicator[static_cast<std::ptrdiff_t>(i) * Mat->n_ + k] > 0.0; });
         if (intersection.size()) {
           o.emplace_back(i);
           std::for_each(intersection.begin(), intersection.end(), [&](int &k) { k = g2l.at(k); });
