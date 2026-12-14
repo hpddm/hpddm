@@ -787,28 +787,27 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
 #else
       constexpr bool symmetric = false;
 #endif
+      const int blocks = dim / deflated - (U ? k : 0);
+      if (!excluded && n)
+        for (i = 0; i < blocks; ++i)
+          for (unsigned short nu = 0; nu < deflated; ++nu) std::fill(save[i] + nu * ldh + (i + 1) * deflated + nu + 1, save[i] + (nu + 1) * ldh, K());
       if (!U) {
-        info    = dim / deflated;
-        int dim = info;
-        if (dim < k) k = dim;
+        k = std::min(k, blocks);
         U = IterativeMethod::allocate<K>(A, n, deflated, k);
         C = U + k * ldv;
         if (!excluded && n) {
+          const int dim = blocks * deflated;
           std::fill_n(s, deflated * ldh, K());
-          if (!symmetric)
-            Blas<K>::gemm(&(Wrapper<K>::transc), "N", &deflated, &deflated, &deflated, &(Wrapper<K>::d_1), save[dim - 1] + dim * deflated, &ldh,
-                          save[m[0] - 1] + dim * deflated, &ldh, &(Wrapper<K>::d_0), s + (dim - 1) * deflated, &ldh);
-          dim *= deflated;
           if (!symmetric) {
+            Blas<K>::gemm(&(Wrapper<K>::transc), "N", &deflated, &deflated, &deflated, &(Wrapper<K>::d_1), save[blocks - 1] + dim, &ldh, save[blocks - 1] + dim,
+                          &ldh, &(Wrapper<K>::d_0), s + dim - deflated, &ldh);
             Lapack<K>::trtrs("U", &(Wrapper<K>::transc), "N", &dim, &deflated, *H, &ldh, s, &ldh, &info);
-            for (i = dim / deflated; i-- > 0;)
+            for (i = blocks; i-- > 0;)
               Lapack<K>::mqr("L", "N", &N, &deflated, &N, H[i] + i * deflated, &ldh, tau + i * N, s + i * deflated, &ldh, Ax, &lwork, &info);
           }
-          for (i = 0; i < dim / deflated; ++i)
-            for (unsigned short nu = 0; nu < deflated; ++nu) std::fill(save[i] + nu * ldh + (i + 1) * deflated + nu + 1, save[i] + (nu + 1) * ldh, K());
-          std::copy_n(*save, deflated * ldh * m[0], *H);
+          std::copy_n(*save, dim * ldh, *H);
           if (!symmetric)
-            for (i = 0; i < deflated; ++i) Blas<K>::axpy(&dim, &(Wrapper<K>::d_1), s + i * ldh, &i_1, H[dim / deflated - 1] + i * ldh, &i_1);
+            for (i = 0; i < deflated; ++i) Blas<K>::axpy(&dim, &(Wrapper<K>::d_1), s + i * ldh, &i_1, H[blocks - 1] + i * ldh, &i_1);
           int lwork = -1;
           int row   = dim + deflated;
           int bK    = deflated * k;
@@ -888,8 +887,6 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
         } else {
           std::copy_n(C, k * ldv, *v);
           if (id[1] == HPDDM_VARIANT_FLEXIBLE) std::copy_n(v[m[0] + 1], k * ldv, U);
-          for (i = 0; i < m[0] - k; ++i)
-            for (unsigned short nu = 0; nu < deflated; ++nu) std::fill(save[i] + nu + 2 + nu * ldh + (i + 1) * deflated, save[i] + (nu + 1) * ldh, K());
           K *a = new K[dim * (dim + 2 + !Wrapper<K>::is_complex)];
           if (id[4] % 4 != HPDDM_RECYCLE_STRATEGY_B && !symmetric) {
             info = dim + deflated;
