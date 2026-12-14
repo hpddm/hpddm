@@ -329,7 +329,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
             *select = -1;
             Lapack<K>::geqrf(&row, &k, nullptr, &ldh, nullptr, &h, select, &info);
             lwork = std::max(static_cast<int>(HPDDM::real(h)), lwork);
-            Lapack<K>::mqr("R", "N", &n, &row, &k, nullptr, &ldh, nullptr, nullptr, &ldv, &h, select, &info);
+            Lapack<K>::mqr("L", "N", &row, &k, &k, nullptr, &ldh, nullptr, nullptr, &ldh, &h, select, &info);
             *select   = 0;
             lwork     = std::max(static_cast<int>(HPDDM::real(h)), lwork);
             K *work   = new K[lwork];
@@ -372,8 +372,14 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
             Blas<K>::gemm("N", "N", &row, &k, &dim, &(Wrapper<K>::d_1), *save + nu * (m[0] + 1), &ldh, vr, &dim, &(Wrapper<K>::d_0), *H + nu * (m[0] + 1),
                           &ldh);
             Lapack<K>::geqrf(&row, &k, *H + nu * (m[0] + 1), &ldh, vr, work, &lwork, &info);
-            Lapack<K>::mqr("R", "N", &n, &row, &k, *H + nu * (m[0] + 1), &ldh, vr, *v + nu * n, &ldv, work, &lwork, &info);
-            Wrapper<K>::template omatcopy<'N'>(k, n, *v + nu * n, ldv, C + nu * n, ldv);
+            K *const Q = *save + nu * (m[0] + 1);
+            for (std::size_t p = 0; p < k; ++p) {
+              K *const column = Q + p * ldh;
+              std::fill_n(column, row, K());
+              column[p] = K(1.0);
+            }
+            Lapack<K>::mqr("L", "N", &row, &k, &k, *H + nu * (m[0] + 1), &ldh, vr, Q, &ldh, work, &lwork, &info);
+            Blas<K>::gemm("N", "N", &n, &k, &row, &(Wrapper<K>::d_1), *v + nu * n, &ldv, Q, &ldh, &(Wrapper<K>::d_0), C + nu * n, &ldv);
             Blas<K>::trsm("R", "U", "N", "N", &n, &k, &(Wrapper<K>::d_1), *H + nu * (m[0] + 1), &ldh, U + nu * n, &ldv);
             delete[] vr;
             delete[] work;
@@ -492,20 +498,26 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
             row   = dim + 1;
             *perm = -1;
             Lapack<K>::geqrf(&row, &k, nullptr, &ldh, nullptr, work, perm, &info);
-            Lapack<K>::mqr("R", "N", &n, &row, &k, nullptr, &ldh, nullptr, nullptr, &ldv, work + 1, perm, &info);
+            Lapack<K>::mqr("L", "N", &row, &k, &k, nullptr, &ldh, nullptr, nullptr, &ldh, work + 1, perm, &info);
             delete[] perm;
             lwork = std::max(HPDDM::real(work[0]), HPDDM::real(work[1]));
             delete[] work;
             work = new K[lwork];
-            Lapack<K>::geqrf(&row, &k, *H + activeSet[nu] * (m[0] + 1), &ldh, Ax, work, &lwork, &info);
+            Lapack<K>::geqrf(&row, &k, *H + activeSet[nu] * (m[0] + 1), &ldh, s, work, &lwork, &info);
             if (d) Wrapper<K>::template omatcopy<'N'>(k, n, *v + activeSet[nu] * n, ldv, C + activeSet[nu] * n, ldv);
             Wrapper<K>::template omatcopy<'N'>(k, n, U + activeSet[nu] * n, ldv, v[id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0] + activeSet[nu] * n, ldv);
             Blas<K>::gemm("N", "N", &n, &k, &dim, &(Wrapper<K>::d_1), v[id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0] + activeSet[nu] * n, &ldv, vr, &dim,
                           &(Wrapper<K>::d_0), U + activeSet[nu] * n, &ldv);
             Blas<K>::trsm("R", "U", "N", "N", &n, &k, &(Wrapper<K>::d_1), *H + activeSet[nu] * (m[0] + 1), &ldh, U + activeSet[nu] * n, &ldv);
             Wrapper<K>::template omatcopy<'N'>(k, n, C + activeSet[nu] * n, ldv, *v + activeSet[nu] * n, ldv);
-            Lapack<K>::mqr("R", "N", &n, &row, &k, *H + activeSet[nu] * (m[0] + 1), &ldh, Ax, *v + activeSet[nu] * n, &ldv, work, &lwork, &info);
-            Wrapper<K>::template omatcopy<'N'>(k, n, *v + activeSet[nu] * n, ldv, C + activeSet[nu] * n, ldv);
+            K *const Q = *save + activeSet[nu] * (m[0] + 1);
+            for (std::size_t p = 0; p < k; ++p) {
+              K *const column = Q + p * ldh;
+              std::fill_n(column, row, K());
+              column[p] = K(1.0);
+            }
+            Lapack<K>::mqr("L", "N", &row, &k, &k, *H + activeSet[nu] * (m[0] + 1), &ldh, s, Q, &ldh, work, &lwork, &info);
+            Blas<K>::gemm("N", "N", &n, &k, &row, &(Wrapper<K>::d_1), *v + activeSet[nu] * n, &ldv, Q, &ldh, &(Wrapper<K>::d_0), C + activeSet[nu] * n, &ldv);
             delete[] work;
             delete[] vr;
           }
@@ -827,7 +839,7 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
 #endif
           K query[2];
           Lapack<K>::geqrf(&row, &bK, nullptr, &ldh, nullptr, query, &lwork, &info);
-          Lapack<K>::mqr("R", "N", &n, &row, &bK, nullptr, &ldh, nullptr, nullptr, &n, query + 1, &lwork, &info);
+          Lapack<K>::mqr("L", "N", &row, &bK, &bK, nullptr, &ldh, nullptr, nullptr, &ldh, query + 1, &lwork, &info);
           lwork = std::max(HPDDM::real(query[0]), HPDDM::real(query[1]));
 #if !(defined(PETSC_HAVE_SLEPC) && defined(PETSC_HAVE_DYNAMIC_LIBRARIES) && defined(PETSC_USE_SHARED_LIBRARIES))
           std::vector<std::pair<unsigned short, HPDDM::complex<underlying_type<K>>>> q;
@@ -866,9 +878,14 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
           Blas<K>::gemm("N", "N", &row, &bK, &dim, &(Wrapper<K>::d_1), *save, &ldh, vr, &dim, &(Wrapper<K>::d_0), *H, &ldh);
           delete[] vr;
           work = new K[lwork];
-          Lapack<K>::geqrf(&row, &bK, *H, &ldh, Ax, work, &lwork, &info);
-          Lapack<K>::mqr("R", "N", &n, &row, &bK, *H, &ldh, Ax, *v, &n, work, &lwork, &info);
-          std::copy_n(*v, k * ldv, C);
+          Lapack<K>::geqrf(&row, &bK, *H, &ldh, tau, work, &lwork, &info);
+          for (std::size_t p = 0; p < bK; ++p) {
+            K *const column = *save + p * ldh;
+            std::fill_n(column, row, K());
+            column[p] = K(1.0);
+          }
+          Lapack<K>::mqr("L", "N", &row, &bK, &bK, *H, &ldh, tau, *save, &ldh, work, &lwork, &info);
+          Blas<K>::gemm("N", "N", &n, &bK, &row, &(Wrapper<K>::d_1), *v, &n, *save, &ldh, &(Wrapper<K>::d_0), C, &n);
           Blas<K>::trsm("R", "U", "N", "N", &n, &bK, &(Wrapper<K>::d_1), *H, &ldh, U, &n);
           delete[] work;
         }
@@ -1006,18 +1023,23 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
           lwork = -1;
           K query[2];
           Lapack<K>::geqrf(&row, &bK, nullptr, &ldh, nullptr, query, &lwork, &info);
-          Lapack<K>::mqr("R", "N", &n, &row, &bK, nullptr, &ldh, nullptr, nullptr, &n, query + 1, &lwork, &info);
+          Lapack<K>::mqr("L", "N", &row, &bK, &bK, nullptr, &ldh, nullptr, nullptr, &ldh, query + 1, &lwork, &info);
           lwork = std::max(HPDDM::real(query[0]), HPDDM::real(query[1]));
           work  = new K[lwork];
-          Lapack<K>::geqrf(&row, &bK, *H, &ldh, Ax, work, &lwork, &info);
+          Lapack<K>::geqrf(&row, &bK, *H, &ldh, tau, work, &lwork, &info);
           if (d) std::copy_n(*v, k * ldv, C);
           std::copy_n(U, k * ldv, v[id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0]);
           Blas<K>::gemm("N", "N", &n, &bK, &bDim, &(Wrapper<K>::d_1), v[id[1] == HPDDM_VARIANT_FLEXIBLE ? m[0] + 1 : 0], &n, vr, &bDim, &(Wrapper<K>::d_0), U,
                         &n);
           Blas<K>::trsm("R", "U", "N", "N", &n, &bK, &(Wrapper<K>::d_1), *H, &ldh, U, &n);
           std::copy_n(C, k * ldv, *v);
-          Lapack<K>::mqr("R", "N", &n, &row, &bK, *H, &ldh, Ax, *v, &n, work, &lwork, &info);
-          std::copy_n(*v, k * ldv, C);
+          for (std::size_t p = 0; p < bK; ++p) {
+            K *const column = *save + p * ldh;
+            std::fill_n(column, row, K());
+            column[p] = K(1.0);
+          }
+          Lapack<K>::mqr("L", "N", &row, &bK, &bK, *H, &ldh, tau, *save, &ldh, work, &lwork, &info);
+          Blas<K>::gemm("N", "N", &n, &bK, &row, &(Wrapper<K>::d_1), *v, &n, *save, &ldh, &(Wrapper<K>::d_0), C, &n);
           delete[] work;
           delete[] vr;
         }
