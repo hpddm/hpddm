@@ -207,7 +207,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
 #endif
     for (unsigned short nu = 0; nu < mu; ++nu) {
       if (hasConverged[nu] == -m[0] && HPDDM::abs(s[mu * i + nu]) != underlying_type<K>())
-        std::for_each(v[i] + nu * n, v[i] + (nu + 1) * n, [&](K &y) { y /= s[mu * i + nu]; });
+        std::for_each(v[i] + nu * n, v[i] + (nu + 1) * n, [divisor = s[mu * i + nu]](K &y) { y /= divisor; });
       else {
         std::fill_n(v[i] + nu * n, n, K());
         hasConverged[nu] = 0;
@@ -276,7 +276,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
       converged = true;
       if (!excluded && HPDDM_IT(j, A) == HPDDM_MAX_IT(m[1], A) + 1) {
         if (i < m[0])
-          std::for_each(hasConverged, hasConverged + mu, [&](short &dim) {
+          std::for_each(hasConverged, hasConverged + mu, [i](short &dim) {
             if (dim < 0) dim = i;
           });
       }
@@ -289,7 +289,8 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
     if (n) {
       for (unsigned short nu = 0; nu < mu; ++nu)
         if (std::abs(hasConverged[nu]) == m[0] && HPDDM::abs(save[m[0] - (U ? k : 0) - 1][m[0] - (U ? k : 0) + nu * (m[0] + 1)]) != underlying_type<K>())
-          std::for_each(v[m[0]] + nu * n, v[m[0]] + (nu + 1) * n, [&](K &y) { y /= save[m[0] - (U ? k : 0) - 1][m[0] - (U ? k : 0) + nu * (m[0] + 1)]; });
+          std::for_each(v[m[0]] + nu * n, v[m[0]] + (nu + 1) * n,
+                        [divisor = save[m[0] - (U ? k : 0) - 1][m[0] - (U ? k : 0) + nu * (m[0] + 1)]](K &y) { y /= divisor; });
     }
 #if HPDDM_PETSC
     if (A.ksp_->reason >= 0 && std::any_of(hasConverged, hasConverged + mu, [](short dim) { return dim != 0; }))
@@ -453,7 +454,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
               row = dim + 1;
               for (i = 0; i < k; ++i)
                 std::transform(prod + k * nu * (m[0] + 1) + i * (m[0] + 1), prod + k * nu * (m[0] + 1) + i * (m[0] + 1) + dim + 1, B + i * (dim + 1),
-                               [&](const K &u) { return prod[k * active * (m[0] + 1) + k * nu + i] * u; });
+                               [factor = prod[k * active * (m[0] + 1) + k * nu + i]](const K &u) { return factor * u; });
               Wrapper<K>::template omatcopy<'C'>(diff, diff, *save + activeSet[nu] * (m[0] + 1), ldh, B + k + k * (dim + 1), dim + 1);
               Blas<K>::gemm(&(Wrapper<K>::transc), "N", &diff, &k, &row, &(Wrapper<K>::d_1), *save + activeSet[nu] * (m[0] + 1), &ldh, B + k, &row,
                             &(Wrapper<K>::d_0), *H + k + 1 + activeSet[nu] * (m[0] + 1), &ldh);
@@ -942,7 +943,7 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
             row = dim + deflated;
             for (i = 0; i < bK; ++i)
               std::transform(prod + i * (dim + deflated), prod + (i + 1) * (dim + deflated), B + i * (dim + deflated),
-                             [&](const K &u) { return prod[bK * (dim + deflated) + i] * u; });
+                             [factor = prod[bK * (dim + deflated) + i]](const K &u) { return factor * u; });
             Wrapper<K>::template omatcopy<'C'>(diff, diff, *save, ldh, B + bK + bK * row, row);
             Blas<K>::gemm(&(Wrapper<K>::transc), "N", &diff, &bK, &row, &(Wrapper<K>::d_1), *save, &ldh, B + bK, &row, &(Wrapper<K>::d_0),
                           *H + deflated * (k + 1), &ldh);

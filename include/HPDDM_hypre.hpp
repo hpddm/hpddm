@@ -109,7 +109,8 @@ public:
     int *offdiag_sizes = diag_sizes + local_;
     rows[0]            = I[0];
     for (unsigned int i = 0; i < local_; ++i) {
-      std::for_each(J + rows[0], J + rows[0] + I[i + 1], [&](int &j) { (j < loc2glob[0] || loc2glob[1] < j) ? ++offdiag_sizes[i] : ++diag_sizes[i]; });
+      std::for_each(J + rows[0], J + rows[0] + I[i + 1],
+                    [loc2glob, offdiag_sizes, diag_sizes, i](int &j) { (j < loc2glob[0] || loc2glob[1] < j) ? ++offdiag_sizes[i] : ++diag_sizes[i]; });
       rows[0] += I[i + 1];
     }
     HYPRE_IJMatrixSetDiagOffdSizes(A_, diag_sizes, offdiag_sizes);

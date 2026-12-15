@@ -260,7 +260,7 @@ inline int Option::parse(std::vector<std::string> &args, bool display, const Con
     size_t max = 0;
     size_t col = getenv("COLUMNS") ? sto<int>(std::getenv("COLUMNS")) : 200;
     for (const auto &x : option) max = std::max(max, std::get<0>(x).size() + std::string(HPDDM_PREFIX).size());
-    std::function<void(const std::string &)> wrap = [&](const std::string &text) {
+    std::function<void(const std::string &)> wrap = [col, &max](const std::string &text) {
       if (text.size() + max + 4 < col) std::cout << text << std::endl;
       else {
         std::istringstream words(text);

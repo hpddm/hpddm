@@ -46,7 +46,7 @@ private:
   std::enable_if_t<has_getLDR<std::remove_reference_t<Q>>::value, bool> offsetDeflation()
   {
     const unsigned int offset = *p_.getLDR() - n_;
-    if (deflation_ && offset) std::for_each(const_cast<K **>(deflation_), const_cast<K **>(deflation_) + local_, [&](K *&v) { v -= offset; });
+    if (deflation_ && offset) std::for_each(const_cast<K **>(deflation_), const_cast<K **>(deflation_) + local_, [offset](K *&v) { v -= offset; });
     return true;
   }
   template <class Q = Preconditioner>
@@ -87,15 +87,14 @@ protected:
     Members<true>::rank_      = p_.getRank();
     signed_                   = p_.getSigned();
     const unsigned int offset = *p_.getLDR() - n_;
+    if (deflation_ && offset) std::for_each(const_cast<K **>(deflation_), const_cast<K **>(deflation_) + local_, [offset](K *&v) { v += offset; });
 #else
     int rank;
     MPI_Comm_rank(p_.getCommunicator(), &rank);
     Members<true>::rank_ = rank;
     signed_ = static_cast<unsigned short>(std::count_if(map_.cbegin(), map_.cend(), [rank](const pairNeighbor &neighbor) { return neighbor.first < rank; }));
-    constexpr unsigned int offset = 0;
 #endif
     Members<true>::consolidate_ = 0;
-    if (deflation_ && offset) std::for_each(const_cast<K **>(deflation_), const_cast<K **>(deflation_) + local_, [&](K *&v) { v += offset; });
     static_assert(Q == P, "Wrong sparsity pattern");
     if (!map_.empty()) {
       unsigned short **recvSparsity = new unsigned short *[map_.size() + 1];
@@ -472,7 +471,7 @@ public:
     if (A_->sym_) {
       std::vector<std::vector<std::pair<unsigned int, K>>> v(A_->n_);
       unsigned int                                         nnz = ((A_->nnz_ + A_->n_ - 1) / A_->n_) * 2;
-      std::for_each(v.begin(), v.end(), [&](std::vector<std::pair<unsigned int, K>> &r) { r.reserve(nnz); });
+      std::for_each(v.begin(), v.end(), [nnz](std::vector<std::pair<unsigned int, K>> &r) { r.reserve(nnz); });
       nnz = 0;
       for (unsigned int i = 0; i < A_->n_; ++i) {
         const underlying_type<K> scal = D_[i];

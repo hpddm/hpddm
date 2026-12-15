@@ -100,14 +100,15 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
       if (hasConverged[nu] > 0) hasConverged[nu] = 0;
       s[nu] = HPDDM::sqrt(sn[nu]);
 #if HPDDM_PETSC
-      if (hasConverged[nu] == -m[0] && HPDDM::abs(s[nu]) != underlying_type<K>()) std::for_each(*v + nu * n, *v + (nu + 1) * n, [&](K &y) { y /= s[nu]; });
+      if (hasConverged[nu] == -m[0] && HPDDM::abs(s[nu]) != underlying_type<K>())
+        std::for_each(*v + nu * n, *v + (nu + 1) * n, [divisor = s[nu]](K &y) { y /= divisor; });
       else {
         /* freeze a column whose residual is exactly zero, e.g., solved exactly before a restart; its zero residual is then reported to PETSc, which locks it */
         std::fill_n(*v + nu * n, n, K());
         hasConverged[nu] = 0;
       }
 #else
-      std::for_each(*v + nu * n, *v + (nu + 1) * n, [&](K &y) { y /= s[nu]; });
+      std::for_each(*v + nu * n, *v + (nu + 1) * n, [divisor = s[nu]](K &y) { y /= divisor; });
 #endif
     }
 #if HPDDM_PETSC
@@ -168,7 +169,7 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
   }
   if (!excluded && HPDDM_IT(j, A) == HPDDM_MAX_IT(m[1], A) + 1 && m[0] > 0) {
     const int rem = HPDDM_MAX_IT(m[1], A) % m[0];
-    std::for_each(hasConverged, hasConverged + mu, [&rem](short &d) {
+    std::for_each(hasConverged, hasConverged + mu, [rem](short &d) {
       if (d < 0) d = rem > 0 ? rem : -d;
     });
   }

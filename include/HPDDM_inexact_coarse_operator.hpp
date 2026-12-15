@@ -852,13 +852,14 @@ public:
     } else {
       if (in != this && (in->off_ || displs.back())) {
         for (const auto &it : extra) {
-          if (bss > 1) std::for_each(di + std::get<1>(it.second) + 1, di + in->dof_ + 1, [&](integer_type &k) { k += std::get<2>(it.second).size(); });
+          if (bss > 1)
+            std::for_each(di + std::get<1>(it.second) + 1, di + in->dof_ + 1, [delta = std::get<2>(it.second).size()](integer_type &k) { k += delta; });
           else {
             unsigned int row = 0;
             for (const unsigned short &p : std::get<2>(it.second)) row += sizes.at(std::make_pair(p, p));
             for (unsigned short i = 0; i < std::get<0>(it.second); ++i) di[std::get<1>(it.second) + i + 1] += (i + 1) * row;
             std::for_each(di + std::get<1>(it.second) + std::get<0>(it.second) + 1, di + in->dof_ + 1,
-                          [&](integer_type &k) { k += std::get<0>(it.second) * row; });
+                          [delta = std::get<0>(it.second) * row](integer_type &k) { k += delta; });
           }
         }
       }

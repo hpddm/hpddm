@@ -214,7 +214,7 @@ public:
   bool any_of(const std::string &key, std::initializer_list<T> list) const
   {
     std::unordered_map<std::string, double>::const_iterator it = opt_.find(key);
-    return (it != opt_.cend() && std::any_of(list.begin(), list.end(), [&](const T &t) { return t == static_cast<T>(it->second); }));
+    return (it != opt_.cend() && std::any_of(list.begin(), list.end(), [value = it->second](const T &t) { return t == static_cast<T>(value); }));
   }
   template <class T, std::enable_if_t<std::is_same<T, char>::value || std::is_same<T, const char>::value> * = nullptr,
             class Container = std::initializer_list<std::tuple<std::string, std::string, std::function<bool(const std::string &, const std::string &, bool)>>>>
