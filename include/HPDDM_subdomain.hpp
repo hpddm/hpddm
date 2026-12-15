@@ -235,7 +235,7 @@ public:
     map_.reserve(neighbors);
     std::vector<unsigned short> idx(neighbors);
     std::iota(idx.begin(), idx.end(), 0);
-    std::sort(idx.begin(), idx.end(), [&](const unsigned short &lhs, const unsigned short &rhs) { return list[lhs] < list[rhs]; });
+    std::sort(idx.begin(), idx.end(), [list](const unsigned short &lhs, const unsigned short &rhs) { return list[lhs] < list[rhs]; });
     unsigned short j = 0;
     while (j < neighbors) {
       if (sizes[idx[j]] > 0) {
@@ -572,7 +572,7 @@ public:
                   [](const std::pair<I, T> &lhs, const std::pair<I, T> &rhs) { return lhs.first < rhs.first; });
         if (A->sym_) {
           const unsigned int row = std::distance(begin, it);
-          tmp.erase(std::remove_if(tmp.begin() + ia[row], tmp.end(), [&row](const std::pair<I, T> &x) { return x.first < row; }), tmp.end());
+          tmp.erase(std::remove_if(tmp.begin() + ia[row], tmp.end(), [row](const std::pair<I, T> &x) { return x.first < row; }), tmp.end());
         }
         ia[std::distance(begin, it) + 1] = tmp.size();
       }
@@ -671,7 +671,7 @@ inline void IterativeMethod::preprocess(const Operator &A, const K *const b, K *
     const vectorNeighbor   &map    = A.getMap();
     std::unordered_set<int> redundant;
     unsigned short          j          = std::min(k - 1, rank / (size / k));
-    std::function<void()>   check_size = [&] {
+    std::function<void()>   check_size = [local, b, n, comm, &global, &k, &j, &redundant] {
       std::fill_n(local, k, 0U);
       if (!excluded)
         for (unsigned int i = 0; i < n; ++i) {

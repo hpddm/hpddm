@@ -874,7 +874,7 @@ inline typename CoarseOperator<HPDDM_TYPES_COARSE_OPERATOR(Solver, S, K)>::retur
     unsigned int        *offsetPosition;
     if (excluded < 2)
       std::for_each(offsetIdx, offsetIdx + sizeSplit_ - 1,
-                    [&](unsigned int &i) { i += coefficients * local_ + (S == 'S' && !blocked) * (local_ * (local_ + 1)) / 2; });
+                    [this, coefficients](unsigned int &i) { i += coefficients * local_ + (S == 'S' && !blocked) * (local_ * (local_ + 1)) / 2; });
     K *const backup = std::is_same<downscaled_type<K>, K>::value ? C : new K[offsetIdx[0]];
     if (!std::is_same<downscaled_type<K>, K>::value) std::copy_n(C, offsetIdx[0], backup);
     if (!treeDimension) {
@@ -1777,13 +1777,13 @@ inline void CoarseOperator<HPDDM_TYPES_COARSE_OPERATOR(Solver, S, K)>::callSolve
             --p;
           }
           transfer<false>(DMatrix::gatherCounts_, sizeWorld_ - p, mu, rhs);
-          std::for_each(DMatrix::gatherCounts_, DMatrix::displs_ + sizeWorld_ - 2 * p, [&](int &i) { i /= mu; });
+          std::for_each(DMatrix::gatherCounts_, DMatrix::displs_ + sizeWorld_ - 2 * p, [mu](int &i) { i /= mu; });
         } else if (gatherComm_ != MPI_COMM_NULL)
           MPI_Gatherv(rhs, mu * local_, Wrapper<downscaled_type<K>>::mpi_type(), nullptr, nullptr, nullptr, Wrapper<downscaled_type<K>>::mpi_type(), 0,
                       gatherComm_);
         if (DMatrix::communicator_ != MPI_COMM_NULL) {
           super::template solve<DMatrix::DISTRIBUTED_SOL>(rhs, mu);
-          std::for_each(DMatrix::gatherSplitCounts_, DMatrix::displsSplit_ + sizeSplit_, [&](int &i) { i *= mu; });
+          std::for_each(DMatrix::gatherSplitCounts_, DMatrix::displsSplit_ + sizeSplit_, [mu](int &i) { i *= mu; });
           transfer<true>(DMatrix::gatherSplitCounts_, mu, sizeSplit_, rhs);
         } else
           MPI_Scatterv(nullptr, nullptr, nullptr, Wrapper<downscaled_type<K>>::mpi_type(), rhs, mu * local_, Wrapper<downscaled_type<K>>::mpi_type(), 0,
@@ -1897,14 +1897,14 @@ inline void CoarseOperator<Solver, S, K>::IcallSolver(K *const pt, const unsigne
       if (DMatrix::displs_) {
         if (rankWorld_ == 0) {
           Itransfer<false>(DMatrix::gatherCounts_, sizeWorld_, mu, rhs, rq);
-          std::for_each(DMatrix::gatherCounts_, DMatrix::displs_ + sizeWorld_, [&](int &i) { i /= mu; });
+          std::for_each(DMatrix::gatherCounts_, DMatrix::displs_ + sizeWorld_, [mu](int &i) { i /= mu; });
         } else if (gatherComm_ != MPI_COMM_NULL)
           MPI_Igatherv(rhs, mu * local_, Wrapper<downscaled_type<K>>::mpi_type(), nullptr, nullptr, nullptr, Wrapper<downscaled_type<K>>::mpi_type(), 0,
                        gatherComm_, rq);
         if (DMatrix::communicator_ != MPI_COMM_NULL) {
           MPI_Wait(rq, MPI_STATUS_IGNORE);
           super::template solve<DMatrix::DISTRIBUTED_SOL>(rhs, mu);
-          std::for_each(DMatrix::gatherSplitCounts_, DMatrix::displsSplit_ + sizeSplit_, [&](int &i) { i *= mu; });
+          std::for_each(DMatrix::gatherSplitCounts_, DMatrix::displsSplit_ + sizeSplit_, [mu](int &i) { i *= mu; });
           Itransfer<true>(DMatrix::gatherSplitCounts_, mu, sizeSplit_, rhs, rq + 1);
         } else
           MPI_Iscatterv(nullptr, nullptr, nullptr, Wrapper<downscaled_type<K>>::mpi_type(), rhs, mu * local_, Wrapper<downscaled_type<K>>::mpi_type(), 0,

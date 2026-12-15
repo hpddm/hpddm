@@ -773,7 +773,7 @@ private:
       H[i][(i + 1) * mu + nu] = HPDDM::sqrt(sn[i * mu + nu]);
       if (!excluded && i < m - 1) {
         if (hasConverged && HPDDM::abs(H[i][(i + 1) * mu + nu]) == underlying_type<K>()) std::fill_n(v[i + 1] + nu * n, n, K());
-        else std::for_each(v[i + 1] + nu * n, v[i + 1] + (nu + 1) * n, [&](K &y) { y /= H[i][(i + 1) * mu + nu]; });
+        else std::for_each(v[i + 1] + nu * n, v[i + 1] + (nu + 1) * n, [divisor = H[i][(i + 1) * mu + nu]](K &y) { y /= divisor; });
       }
     }
     if (save) Wrapper<K>::template omatcopy<'T'>(i + 2 - shift, mu, H[i] + shift * mu, mu, save[i - shift], m + 1);
@@ -900,7 +900,7 @@ private:
       const int     n      = A.getDof();
       assert(n >= 0);
       unsigned short        j          = std::min(k - 1, rank / (size / k));
-      std::function<void()> check_size = [&] {
+      std::function<void()> check_size = [local, b, n, comm, &global, &k, &j] {
         std::fill_n(local, k, 0U);
         for (int i = 0; i < n; ++i) {
           if (HPDDM::abs(b[i]) > underlying_type<K>(HPDDM_EPS)) {

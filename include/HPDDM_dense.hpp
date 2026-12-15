@@ -91,7 +91,7 @@ public:
     int       mm = evp.nu_;
     const int n  = Subdomain<K>::dof_;
     std::for_each(super::ev_, super::ev_ + evp.nu_,
-                  [&](K *const v) { std::replace_if(v, v + n, [](K x) { return std::abs(x) < 1.0 / (HPDDM_EPS * HPDDM_PEN); }, K()); });
+                  [n](K *const v) { std::replace_if(v, v + n, [](K x) { return std::abs(x) < 1.0 / (HPDDM_EPS * HPDDM_PEN); }, K()); });
 #else
     K  *H = new K[std::max(2, Subdomain<K>::dof_ * (Subdomain<K>::dof_ + 1))]();
     int info;

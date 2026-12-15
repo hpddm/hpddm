@@ -154,7 +154,7 @@ public:
         eigenvectors = basis;
         if (nu_ == 0) {
           underlying_type<K> nrm = Blas<K>::nrm2(&n_, *basis, &i_1);
-          std::for_each(*basis, *basis + n_, [&](K &v) { v /= nrm; });
+          std::for_each(*basis, *basis + n_, [nrm](K &v) { v /= nrm; });
           nu_ = 1;
         }
         const char id = opt.val<char>("orthogonalization", HPDDM_ORTHOGONALIZATION_CGS);

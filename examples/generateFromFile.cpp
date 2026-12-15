@@ -75,7 +75,7 @@ void generate(int rankWorld, int sizeWorld, std::list<int> &o, std::vector<std::
     }
     K *indicator = new K[static_cast<std::size_t>(sizeWorld) * Mat->n_]();
     for (unsigned int i = 0; i < sizeWorld; ++i)
-      std::transform(part, part + Mat->n_, indicator + static_cast<std::ptrdiff_t>(i) * Mat->n_, [&](const int &p) { return p == i; });
+      std::transform(part, part + Mat->n_, indicator + static_cast<std::ptrdiff_t>(i) * Mat->n_, [i](const int &p) { return p == i; });
     delete[] part;
     K *val = new K[Mat->nnz_]();
     std::fill_n(val, Mat->nnz_, 1.0);
@@ -106,7 +106,7 @@ void generate(int rankWorld, int sizeWorld, std::list<int> &o, std::vector<std::
         std::vector<int> intersection;
         intersection.reserve(ndof);
         std::copy_if(idx.cbegin(), idx.cend(), std::back_inserter(intersection),
-                     [&](unsigned int k) { return indicator[static_cast<std::ptrdiff_t>(i) * Mat->n_ + k] > 0.0; });
+                     [indicator, i, Mat](unsigned int k) { return indicator[static_cast<std::ptrdiff_t>(i) * Mat->n_ + k] > 0.0; });
         if (intersection.size()) {
           o.emplace_back(i);
           std::for_each(intersection.begin(), intersection.end(), [&](int &k) { k = g2l.at(k); });

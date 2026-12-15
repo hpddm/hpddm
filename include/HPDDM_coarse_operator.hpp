@@ -191,13 +191,13 @@ private:
   void transfer(int *const counts, const int n, const int m, downscaled_type<K> *const ab) const
   {
     if (!T) {
-      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(n), [&](int &i) { i *= m; });
+      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(n), [m](int &i) { i *= m; });
       MPI_Gatherv(MPI_IN_PLACE, 0, Wrapper<downscaled_type<K>>::mpi_type(), ab, counts, counts + n, Wrapper<downscaled_type<K>>::mpi_type(), 0, gatherComm_);
     }
     permute<T>(counts, n, m, ab);
     if (T) {
       MPI_Scatterv(ab, counts, counts + m, Wrapper<downscaled_type<K>>::mpi_type(), MPI_IN_PLACE, 0, Wrapper<downscaled_type<K>>::mpi_type(), 0, scatterComm_);
-      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(m), [&](int &i) { i /= n; });
+      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(m), [n](int &i) { i /= n; });
     }
   }
   template <bool T>
@@ -225,7 +225,7 @@ private:
   void Itransfer(int *const counts, const int n, const int m, downscaled_type<K> *const ab, MPI_Request *rq) const
   {
     if (!T) {
-      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(n), [&](int &i) { i *= m; });
+      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(n), [m](int &i) { i *= m; });
       MPI_Igatherv(MPI_IN_PLACE, 0, Wrapper<downscaled_type<K>>::mpi_type(), ab, counts, counts + n, Wrapper<downscaled_type<K>>::mpi_type(), 0, gatherComm_,
                    rq);
       MPI_Wait(rq, MPI_STATUS_IGNORE);
@@ -234,7 +234,7 @@ private:
     if (T) {
       MPI_Iscatterv(ab, counts, counts + m, Wrapper<downscaled_type<K>>::mpi_type(), MPI_IN_PLACE, 0, Wrapper<downscaled_type<K>>::mpi_type(), 0, scatterComm_,
                     rq);
-      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(m), [&](int &i) { i /= n; });
+      std::for_each(counts, counts + 2 * static_cast<std::ptrdiff_t>(m), [n](int &i) { i /= n; });
     }
   }
 #if HPDDM_PETSC

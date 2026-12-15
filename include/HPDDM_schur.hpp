@@ -837,7 +837,7 @@ public:
     long long independent = bi_->m_;
     MPI_Allreduce(MPI_IN_PLACE, &independent, 1, MPI_LONG_LONG, MPI_SUM, Subdomain<K>::communicator_);
     global += independent;
-    std::for_each(in + bi_->m_, in + Subdomain<K>::a_->n_, [&](T &i) { i += independent; });
+    std::for_each(in + bi_->m_, in + Subdomain<K>::a_->n_, [independent](T &i) { i += independent; });
     independent = bi_->m_;
     MPI_Exscan(MPI_IN_PLACE, &independent, 1, MPI_LONG_LONG, MPI_SUM, Subdomain<K>::communicator_);
     int rank;

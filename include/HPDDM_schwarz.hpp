@@ -722,7 +722,7 @@ public:
     if (super::co_) super::co_->setLocal(evp.nu_);
     const int n = Subdomain<K>::dof_;
     std::for_each(super::ev_, super::ev_ + evp.nu_,
-                  [&](K *const v) { std::replace_if(v, v + n, [](K x) { return std::abs(x) < 1.0 / (HPDDM_EPS * HPDDM_PEN); }, K()); });
+                  [n](K *const v) { std::replace_if(v, v + n, [](K x) { return std::abs(x) < 1.0 / (HPDDM_EPS * HPDDM_PEN); }, K()); });
     if (resetPrefix) opt.setPrefix("");
   }
   /* Function: GMV
@@ -884,7 +884,7 @@ public:
       nproc                  = std::max(nproc, static_cast<PetscInt>(1));
       unsigned short *sorted = new unsigned short[nproc - 1];
       std::iota(sorted, sorted + nproc - 1, 0);
-      std::sort(sorted, sorted + nproc - 1, [&procs](unsigned short lhs, unsigned short rhs) { return procs[1 + lhs] < procs[1 + rhs]; });
+      std::sort(sorted, sorted + nproc - 1, [procs](unsigned short lhs, unsigned short rhs) { return procs[1 + lhs] < procs[1 + rhs]; });
       Subdomain<K>::map_.resize(nproc - 1);
       Subdomain<K>::buff_ = new K *[2 * Subdomain<K>::map_.size()]();
       Subdomain<K>::rq_   = new MPI_Request[2 * Subdomain<K>::map_.size()];
@@ -949,7 +949,7 @@ public:
           Subdomain<K>::map_[i].second.reserve(map[sorted[i]].size());
           std::copy(map[sorted[i]].cbegin(), map[sorted[i]].cend(), std::back_inserter(Subdomain<K>::map_[i].second));
           std::sort(Subdomain<K>::map_[i].second.begin(), Subdomain<K>::map_[i].second.end(),
-                    [&ptr](const PetscInt &lhs, const PetscInt &rhs) { return ptr[lhs] < ptr[rhs]; });
+                    [ptr](const PetscInt &lhs, const PetscInt &rhs) { return ptr[lhs] < ptr[rhs]; });
         }
         PetscCall(ISLocalToGlobalMappingRestoreBlockInfo(l2g, &nproc, &procs, &numprocs, &indices));
         delete[] sorted;
