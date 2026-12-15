@@ -1,4 +1,4 @@
-#include <petscsf.h>
+#include <petsc/private/sfimpl.h>
 #include <petsc/private/vecimpl.h>
 #include <petsc/private/matimpl.h>
 #include <petsc/private/petschpddm.h> /*I "petscpc.h" I*/
@@ -786,6 +786,8 @@ static PetscErrorCode PCSetUp_HPDDMShell(PC pc)
   if (!ctx->v[0]) {
     PetscCall(VecDuplicateVecs(ctx->D, 1, &ctx->v[0]));
     if (!std::is_same<PetscScalar, PetscReal>::value) PetscCall(VecDestroy(&ctx->D));
+  }
+  if (!ctx->v[1]) {
     PetscCall(MatCreateVecs(A, &x, nullptr));
     PetscCall(VecDuplicateVecs(x, 2, &ctx->v[1]));
     PetscCall(VecDestroy(&x));
@@ -803,6 +805,7 @@ static inline PetscErrorCode PCHPDDMDeflate_Private(PC pc, Type x, Type y, Petsc
 
   PetscFunctionBegin;
   PetscCall(PCShellGetContext(pc, static_cast<void *>(&ctx)));
+  if (ctx->scatter->nleaves * ctx->scatter->vscat.bs < ctx->scatter->vscat.to_n) PetscCall(VecSet(ctx->v[0][0], 0.0));
   /* going from PETSc to HPDDM numbering */
   PetscCall(VecScatterBegin(ctx->scatter, x, ctx->v[0][0], INSERT_VALUES, SCATTER_FORWARD));
   PetscCall(VecScatterEnd(ctx->scatter, x, ctx->v[0][0], INSERT_VALUES, SCATTER_FORWARD));
@@ -821,6 +824,7 @@ static inline PetscErrorCode PCHPDDMDeflate_Private(PC pc, Type X, Type Y, Petsc
 
   PetscFunctionBegin;
   PetscCall(PCShellGetContext(pc, static_cast<void *>(&ctx)));
+  if (ctx->scatter->nleaves * ctx->scatter->vscat.bs < ctx->scatter->vscat.to_n) PetscCall(MatZeroEntries(pc->matwork[0]));
   /* going from PETSc to HPDDM numbering */
   PetscCall(MatDenseScatter_Private(ctx->scatter, X, pc->matwork[0], INSERT_VALUES, SCATTER_FORWARD));
   PetscCall(ctx->P->deflation<false, trans>(pc->matwork[0], ctx->D)); /* Y = Q X */
@@ -1505,14 +1509,7 @@ static PetscErrorCode PCHPDDMCheckMatStructure_Private(PC pc, Mat A, Mat B)
   for (PetscInt row = m[0]; row < m[1] && flg; ++row) {
     PetscCall(MatGetRow(X, row, n, j, nullptr));
     PetscCall(MatGetRow(Y, row, n + 1, j + 1, nullptr));
-
-    for (PetscInt k = 0, location; k < n[1]; ++k) {
-      PetscCall(PetscFindInt(j[1][k], n[0], j[0], &location));
-      if (location < 0) { // LCOV_EXCL_START
-        flg = PETSC_FALSE;
-        break;
-      } // LCOV_EXCL_STOP
-    }
+    flg = static_cast<PetscBool>(n[1] == 0 || (n[0] != 0 && std::includes(j[0], j[0] + n[0], j[1], j[1] + n[1])));
     PetscCall(MatRestoreRow(Y, row, n + 1, j + 1, nullptr));
     PetscCall(MatRestoreRow(X, row, n, j, nullptr));
   }
@@ -2040,7 +2037,7 @@ static PetscErrorCode PCSetUp_HPDDM(PC pc)
             PetscCall(MatSchurComplementGetSubMatrices(P, nullptr, nullptr, nullptr, nullptr, &A11));
             PetscCall(MatGetOwnershipRanges(P, &ranges));
             PetscCallMPI(MPI_Comm_size(PetscObjectComm((PetscObject)P), &size));
-            flg = static_cast<PetscBool>(std::find_if(ranges, ranges + size + 1, [&](PetscInt v) { return v != ranges[0] && v != ranges[size]; }) == ranges + size + 1); /* are all local matrices but one of dimension 0 (centralized Schur complement)? */
+            flg = static_cast<PetscBool>(std::find_if(ranges, ranges + size + 1, [ranges, size](PetscInt v) { return v != ranges[0] && v != ranges[size]; }) == ranges + size + 1); /* are all local matrices but one of dimension 0 (centralized Schur complement)? */
             if (!flg) {
               if (PetscDefined(USE_DEBUG) || !data->is) {
                 Mat A01, A10, B = nullptr, C = nullptr, *sub;
@@ -2923,7 +2920,14 @@ static PetscErrorCode PCSetUp_HPDDM(PC pc)
       if (!data->levels[0]->scatter) {
         PetscCall(MatCreateVecs(P, &xin, nullptr));
         if (ismatis) PetscCall(MatDestroy(&P));
-        PetscCall(VecScatterCreate(xin, data->is, data->levels[0]->D, nullptr, &data->levels[0]->scatter));
+        if (ismatis == PETSC_FALSE && ctx == nullptr && data->scaling == nullptr) {
+          IS dst;
+
+          PetscCall(ISEmbed(loc, data->is, PETSC_TRUE, &dst));
+          PetscCall(VecScatterCreate(xin, loc, data->levels[0]->D, dst, &data->levels[0]->scatter));
+          PetscCall(ISDestroy(&dst));
+        } else PetscCall(VecScatterCreate(xin, data->is, data->levels[0]->D, nullptr, &data->levels[0]->scatter));
+        if (A == P && ctx == nullptr && data->levels[0]->v[1] == nullptr) PetscCall(VecDuplicateVecs(xin, 2, &data->levels[0]->v[1]));
         PetscCall(VecDestroy(&xin));
       }
       if (data->levels[0]->P) {
