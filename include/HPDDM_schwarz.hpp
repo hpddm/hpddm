@@ -1733,7 +1733,7 @@ public:
   template <bool excluded, char trans = 'N'>
   PetscErrorCode deflation(Mat out, Vec D) const
   {
-    Mat            X, Y;
+    Mat            X = super::uc_, Y;
     PetscScalar   *array;
     PetscInt       mu, lda;
     const PetscInt local = super::getLocal();
@@ -1751,11 +1751,13 @@ public:
         PetscCallCXX(Wrapper<K>::diag(Subdomain<K>::dof_, d_, nullptr, array, mu));
         PetscCall(MatDenseRestoreArray(Y, &array));
       } else PetscCall(MatDiagonalScale(Y, D, nullptr)); // Y = D Y
-      PetscCall(MatDenseGetSubMatrix(super::uc_, 0, local, 0, mu, &X));
       if (trans != 'T') PetscCall(MatConjugate(Y));
+  #if defined(PETSC_HAVE_HPDDM) && PETSC_VERSION_GE(3, 27, 0)
+      PetscCall(MatProductComputeWithMat_Private(super::ev_, Y, MATPRODUCT_AtB, X));
+  #else
       PetscCall(MatTransposeMatMult(super::ev_, Y, MAT_REUSE_MATRIX, PETSC_DETERMINE, &X)); // X = ev_^T D Y
+  #endif
       if (trans != 'T') PetscCall(MatConjugate(X));
-      PetscCall(MatDenseRestoreSubMatrix(super::uc_, &X));
     }
     PetscCall(MatDenseGetArray(super::uc_, &array));
     PetscCallCXX(super::co_->template callSolver<excluded, trans>(array, mu)); // uc_ = E \ ev_^T D Y
@@ -1763,7 +1765,11 @@ public:
     if (super::ev_) {
       PetscCall(MatDenseGetSubMatrix(super::uc_, 0, local, 0, mu, &X));
       if (trans == 'T') PetscCall(MatConjugate(X));
+  #if defined(PETSC_HAVE_HPDDM) && PETSC_VERSION_GE(3, 27, 0)
+      PetscCall(MatProductComputeWithMat_Private(super::ev_, X, MATPRODUCT_AB, Y));
+  #else
       PetscCall(MatMatMult(super::ev_, X, MAT_REUSE_MATRIX, PETSC_DETERMINE, &Y)); // Y = ev_ E \ ev_^T D Y
+  #endif
       PetscCall(MatDenseRestoreSubMatrix(super::uc_, &X));
       if (!std::is_same<PetscScalar, PetscReal>::value) {
         PetscCall(MatDenseGetArray(Y, &array));
