@@ -765,10 +765,10 @@ private:
   /* Function: Arnoldi
          *  Computes one iteration of the Arnoldi method for generating one basis vector of a Krylov space.
          *  If hasConverged is provided, the columns nu with hasConverged[nu] != -m are locked. */
-  template <bool excluded, class K>
-  static void Arnoldi(const char id, const unsigned short m, K *const *const H, K *const *const v, K *const s, underlying_type<K> *const sn, const int n,
-                      const int i, const int mu, const underlying_type<K> *const d, K *const work, const MPI_Comm &comm, K *const *const save = nullptr,
-                      const unsigned short shift = 0, const short *const hasConverged = nullptr)
+  template <bool excluded, class Operator, class K>
+  static void Arnoldi(const Operator &A, const char id, const unsigned short m, K *const *const H, K *const *const v, K *const s, underlying_type<K> *const sn,
+                      const int n, const int i, const int mu, const underlying_type<K> *const d, K *const work, const MPI_Comm &comm,
+                      K *const *const save = nullptr, const unsigned short shift = 0, const short *const hasConverged = nullptr)
   {
     if (hasConverged)
       for (unsigned short nu = 0; nu < mu; ++nu)
@@ -776,16 +776,41 @@ private:
 #if defined(PETSC_PCHPDDM_MAXLEVELS) && defined(PETSC_USE_LOG)
     PetscCallContinue(PetscLogEventBegin(KSP_Orthogonalization, nullptr, nullptr, nullptr, nullptr));
 #endif
-    orthogonalization<excluded>(id & 3, n, i + 1 - shift, mu, v[shift], v[i + 1], H[i] + shift * mu, d, work, comm);
-    if (excluded) std::fill_n(sn + i * mu, mu, 0.0);
-    else if (d)
-      for (unsigned short nu = 0; nu < mu; ++nu) {
-        sn[i * mu + nu] = 0.0;
-        for (int j = 0; j < n; ++j) sn[i * mu + nu] += d[j] * HPDDM::norm(v[i + 1][nu * n + j]);
+    const int  count   = i + 1 - shift;
+    K *const   h       = H[i] + shift * mu;
+    const auto project = [&](K *column, underlying_type<K> *squared) {
+      orthogonalization<excluded>(id & 3, n, count, mu, v[shift], v[i + 1], column, d, work, comm);
+      if (!squared) return;
+      if (excluded) std::fill_n(squared, mu, 0.0);
+      else if (d)
+        for (unsigned short nu = 0; nu < mu; ++nu) {
+          squared[nu] = 0.0;
+          for (int j = 0; j < n; ++j) squared[nu] += d[j] * HPDDM::norm(v[i + 1][nu * n + j]);
+        }
+      else
+        for (unsigned short nu = 0; nu < mu; ++nu) squared[nu] = HPDDM::real(Blas<K>::dot(&n, v[i + 1] + nu * n, &i_1, v[i + 1] + nu * n, &i_1));
+      ignore(MPI_Allreduce(MPI_IN_PLACE, squared, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
+    };
+#if defined(PETSC_PCHPDDM_MAXLEVELS)
+    const auto refinement = (id & 3) == HPDDM_ORTHOGONALIZATION_CGS ? A.ksp_->cgstype : KSP_ORTHOGONALIZATION_CGS_REFINE_NEVER;
+    bool       refine     = refinement == KSP_ORTHOGONALIZATION_CGS_REFINE_ALWAYS;
+    project(h, refine ? nullptr : sn + i * mu);
+    if (refinement == KSP_ORTHOGONALIZATION_CGS_REFINE_IFNEEDED)
+      for (int nu = 0; nu < mu && !refine; ++nu) {
+        underlying_type<K> projected = 0;
+        for (int j = 0; j < count; ++j) projected += HPDDM::norm(h[j * mu + nu]);
+        refine = sn[i * mu + nu] < projected;
       }
-    else
-      for (unsigned short nu = 0; nu < mu; ++nu) sn[i * mu + nu] = HPDDM::real(Blas<K>::dot(&n, v[i + 1] + nu * n, &i_1, v[i + 1] + nu * n, &i_1));
-    ignore(MPI_Allreduce(MPI_IN_PLACE, sn + i * mu, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
+    if (refine) {
+      std::unique_ptr<K[]> buffer(i + 1 == m ? new K[static_cast<std::size_t>(count + 1) * mu] : nullptr);
+      K *const             correction = buffer ? buffer.get() : H[i + 1];
+      project(correction, sn + i * mu);
+      for (int j = 0; j < count * mu; ++j) h[j] += correction[j];
+    }
+#else
+    ignore(A);
+    project(h, sn + i * mu);
+#endif
     for (unsigned short nu = 0; nu < mu; ++nu) {
       if (hasConverged && hasConverged[nu] != -m) continue; /* locked column, zeroed by the caller, so v[i + 1] is zero as well */
       H[i][(i + 1) * mu + nu] = HPDDM::sqrt(sn[i * mu + nu]);

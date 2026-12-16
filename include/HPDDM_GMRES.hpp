@@ -132,7 +132,7 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
         HPDDM_CALL(A.template apply<excluded>(v[i], id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, mu, v[i + 1]));
         if (!excluded) HPDDM_CALL(A.GMV(id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, v[i + 1], mu));
       }
-      Arnoldi<excluded, K>(id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm, nullptr, 0, hasConverged);
+      Arnoldi<excluded, Operator, K>(A, id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm, nullptr, 0, hasConverged);
 #if HPDDM_PETSC
       for (unsigned short nu = 0; nu < mu; ++nu) residual[nu] = hasConverged[nu] != -m[0] ? PetscReal() : static_cast<PetscReal>(HPDDM::abs(s[i * mu + nu]));
       PetscCall(KSPHPDDMConvergenceUpdate_Private(A.ksp_, HPDDM_IT(j, A), residual.get(), &locked));

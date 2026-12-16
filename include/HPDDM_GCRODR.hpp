@@ -255,7 +255,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
         PetscCall(PetscLogEventEnd(KSP_Orthogonalization, A.ksp_, nullptr, nullptr, nullptr));
 #endif
       }
-      Arnoldi<excluded>(id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm, save, U ? k : 0, hasConverged);
+      Arnoldi<excluded>(A, id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm, save, U ? k : 0, hasConverged);
 #if HPDDM_PETSC
       for (unsigned short nu = 0; nu < mu; ++nu) residual[nu] = hasConverged[nu] != -m[0] ? PetscReal() : static_cast<PetscReal>(HPDDM::abs(s[i * mu + nu]));
       PetscCall(KSPHPDDMConvergenceUpdate_Private(A.ksp_, HPDDM_IT(j, A), residual.get(), &locked));
