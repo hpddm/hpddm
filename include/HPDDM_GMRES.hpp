@@ -63,7 +63,7 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
   HPDDM_CALL(initializeNorm<excluded>(A, id[1], b, x, *v, n, Ax, norm, mu, allocate, ops));
   HPDDM_IT(j, A)  = 1;
   const auto step = [&](unsigned short i, const short *locked) {
-    return Arnoldi<excluded>(id[2], m[0], H, v, s, sn, n, i, mu, d, Ax, comm, ops, HPDDM_PETSC ? locked : nullptr);
+    return Arnoldi<excluded>(A, id[2], m[0], H, v, s, sn, n, i, mu, d, Ax, comm, ops, HPDDM_PETSC ? locked : nullptr);
   };
   const auto update = [&](unsigned short, short *hasConverged, bool restart) -> int {
     if (restart || std::any_of(hasConverged, hasConverged + mu, [](short dim) { return dim != 0; })) {

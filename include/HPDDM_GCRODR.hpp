@@ -174,7 +174,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
       PetscCall(PetscLogEventEnd(KSP_Orthogonalization, A.ksp_, nullptr, nullptr, nullptr));
 #endif
     }
-    return Arnoldi<excluded>(id[2], m[0], H, v, s, sn, n, i, mu, d, Ax, comm, ops, locked, save, U ? k : 0);
+    return Arnoldi<excluded>(A, id[2], m[0], H, v, s, sn, n, i, mu, d, Ax, comm, ops, locked, save, U ? k : 0);
   };
   const auto update = [&](unsigned short i, short *hasConverged, bool restart) -> int {
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)

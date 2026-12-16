@@ -873,17 +873,42 @@ private:
     }
     return 0;
   }
-  template <bool excluded, class K, class Operations>
-  static int Arnoldi(const char id, const unsigned short m, K *const *const H, K *const *const v, K *const s, underlying_type<K> *const sn, const int n,
-                     const int i, const int mu, const underlying_type<K> *const d, K *const work, const MPI_Comm &comm, Operations &ops,
+  template <bool excluded, class Operator, class K, class Operations>
+  static int Arnoldi(const Operator &A, const char id, const unsigned short m, K *const *const H, K *const *const v, K *const s, underlying_type<K> *const sn,
+                     const int n, const int i, const int mu, const underlying_type<K> *const d, K *const work, const MPI_Comm &comm, Operations &ops,
                      const short *const hasConverged = nullptr, K *const *const save = nullptr, const unsigned short shift = 0)
   {
     if (hasConverged) HPDDM_CALL(ops.clearLocked(n, mu, -m, hasConverged, v[i + 1]));
 #if defined(PETSC_PCHPDDM_MAXLEVELS) && defined(PETSC_USE_LOG)
     PetscCall(PetscLogEventBegin(KSP_Orthogonalization, nullptr, nullptr, nullptr, nullptr));
 #endif
-    HPDDM_CALL(ops.orthogonalization(id & 3, n, i + 1 - shift, mu, v[shift], v[i + 1], H[i] + shift * mu, d, work, comm, sn + i * mu));
-    ignore(MPI_Allreduce(MPI_IN_PLACE, sn + i * mu, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
+    const int  count   = i + 1 - shift;
+    K *const   h       = H[i] + shift * mu;
+    const auto project = [&](K *column, underlying_type<K> *squared) -> int {
+      HPDDM_CALL(ops.orthogonalization(id & 3, n, count, mu, v[shift], v[i + 1], column, d, work, comm, squared));
+      if (squared) ignore(MPI_Allreduce(MPI_IN_PLACE, squared, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
+      return 0;
+    };
+#if defined(PETSC_PCHPDDM_MAXLEVELS)
+    const auto refinement = (id & 3) == HPDDM_ORTHOGONALIZATION_CGS ? A.ksp_->cgstype : KSP_ORTHOGONALIZATION_CGS_REFINE_NEVER;
+    bool       refine     = refinement == KSP_ORTHOGONALIZATION_CGS_REFINE_ALWAYS;
+    HPDDM_CALL(project(h, refine ? nullptr : sn + i * mu));
+    if (refinement == KSP_ORTHOGONALIZATION_CGS_REFINE_IFNEEDED)
+      for (int nu = 0; nu < mu && !refine; ++nu) {
+        underlying_type<K> projected = 0;
+        for (int j = 0; j < count; ++j) projected += HPDDM::norm(h[j * mu + nu]);
+        refine = sn[i * mu + nu] < projected;
+      }
+    if (refine) {
+      std::unique_ptr<K[]> buffer(i + 1 == m ? new K[static_cast<std::size_t>(count + 1) * mu] : nullptr);
+      K *const             correction = buffer ? buffer.get() : H[i + 1];
+      HPDDM_CALL(project(correction, sn + i * mu));
+      for (int j = 0; j < count * mu; ++j) h[j] += correction[j];
+    }
+#else
+    ignore(A);
+    HPDDM_CALL(project(h, sn + i * mu));
+#endif
     K *const norms = H[i] + (i + 1) * mu;
     for (unsigned short nu = 0; nu < mu; ++nu) norms[nu] = hasConverged && hasConverged[nu] != -m ? K() : K(HPDDM::sqrt(sn[i * mu + nu]));
     if (!excluded && i < m - 1) HPDDM_CALL(ops.normalize(n, mu, norms, -m, hasConverged, v[i + 1]));
