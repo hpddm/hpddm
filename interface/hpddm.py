@@ -31,7 +31,7 @@ import ctypes.util
 _libc = ctypes.cdll.LoadLibrary(ctypes.util.find_library('c'))
 import numpy
 import re
-if 'linux' in sys.platform:
+if sys.platform.startswith(('linux', 'freebsd')):
     lib = ctypes.cdll.LoadLibrary('lib/libhpddm_python.so')
 elif sys.platform == 'darwin':
     lib = ctypes.cdll.LoadLibrary('lib/libhpddm_python.dylib')
