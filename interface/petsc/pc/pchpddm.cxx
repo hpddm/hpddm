@@ -895,7 +895,6 @@ static PetscErrorCode PCHPDDMMatApply_Private(PC_HPDDM_Level *ctx, Mat *V, Mat Y
   if (V[0] != nullptr) PetscCall(MatGetSize(V[0], nullptr, &M));
   product = static_cast<PetscBool>(ctx->parent->correction != PC_HPDDM_COARSE_CORRECTION_ADDITIVE || (V[1] != nullptr && M != N));
   if (product == PETSC_TRUE) PetscCall(PetscObjectQuery((PetscObject)A, "_HPDDM_MatProduct", (PetscObject *)&container));
-  *reset = static_cast<PetscBool>(container != nullptr);
   if (container) { /* MatProduct container already attached */
     PetscCall(PetscContainerGetPointer(container, static_cast<void *>(&ptr)));
     if (ptr[1] != V[2]) /* Mat has changed or may have been set first in KSPHPDDM */
@@ -961,7 +960,7 @@ static PetscErrorCode PCHPDDMMatApply_Private(PC_HPDDM_Level *ctx, Mat *V, Mat Y
     }
     PetscCallCXX(ctx->P->start(N));
   }
-  if (product == PETSC_TRUE && (reuse == PETSC_TRUE || container != nullptr)) { /* when MatProduct container is attached, always need to MatProductReplaceMats() since KSPHPDDM may have replaced the Mat as well */
+  if (reuse == PETSC_TRUE) { /* KSPHPDDM may have replaced the input matrix */
     MatProductType ptype;
 
     PetscCall(MatProductReplaceMats(nullptr, Y, nullptr, V[1]));
@@ -975,6 +974,7 @@ static PetscErrorCode PCHPDDMMatApply_Private(PC_HPDDM_Level *ctx, Mat *V, Mat Y
       PetscCall(MatDenseGetArrayWriteAndMemType(V[0], &array, type));
       PetscCall(MatDensePlaceArrayWithMemType(V[1], *type, array));
       PetscCall(MatDenseRestoreArrayWriteAndMemType(V[0], &array));
+      *reset = PETSC_TRUE;
     }
   }
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -2620,6 +2620,23 @@ static PetscErrorCode PCSetUp_HPDDM(PC pc)
             PetscCall(MatSetVecType(data->aux, h->A[0]->defaultvectype));
             PetscCall(KSPSetErrorIfNotConverged(h->ksp, PETSC_TRUE)); /* bail out as early as possible to avoid (apparently) unrelated error messages */
             PetscCall(MatCreateVecs(h->ksp->pc->pmat, h->v, nullptr));
+            PetscCall(PetscObjectTypeCompareAny((PetscObject)h->v[0], &flg, VECSEQCUDA, VECSEQHIP, ""));
+            if (flg) PetscCall(PetscObjectTypeCompare((PetscObject)h->ksp, KSPPREONLY, &flg));
+            if (flg) {
+              MatSolverType solver;
+
+              PetscCall(PCFactorGetMatSolverType(h->ksp->pc, &solver));
+              PetscCall(PetscStrcmp(solver, MATSOLVERMUMPS, &flg));
+            }
+            // Scatter directly from the host MUMPS solution unless KSP needs it for a device residual.
+            if (flg && !h->ksp->numbermonitors && !h->ksp->viewFinalRes) {
+              PetscLayout layout;
+
+              PetscCall(VecGetLayout(h->v[0], &layout));
+              PetscCall(VecCreate(PETSC_COMM_SELF, h->v + 2));
+              PetscCall(VecSetLayout(h->v[2], layout));
+              PetscCall(VecSetType(h->v[2], VECSEQ));
+            } else PetscCall(VecDuplicate(h->v[0], h->v + 2));
             PetscCall(MatCreateVecs(data->aux, nullptr, h->v + 1));
             PetscCall(VecScatterCreate(h->v[0], restriction[1], h->v[1], nullptr, h->scatter + 1));
             PetscCall(ISDestroy(restriction + 1));
@@ -3677,9 +3694,9 @@ static PetscErrorCode MatMult_Harmonic(Mat A, Vec x, Vec y)
   PetscCall(MatMult(h->A[0], x, h->v[1]));
   PetscCall(VecScatterBegin(h->scatter[0], h->v[1], h->v[0], INSERT_VALUES, SCATTER_REVERSE));
   PetscCall(VecScatterEnd(h->scatter[0], h->v[1], h->v[0], INSERT_VALUES, SCATTER_REVERSE));
-  PetscCall(KSPSolve(h->ksp, h->v[0], h->v[0]));
-  PetscCall(VecScatterBegin(h->scatter[1], h->v[0], y, INSERT_VALUES, SCATTER_FORWARD));
-  PetscCall(VecScatterEnd(h->scatter[1], h->v[0], y, INSERT_VALUES, SCATTER_FORWARD));
+  PetscCall(KSPSolve(h->ksp, h->v[0], h->v[2]));
+  PetscCall(VecScatterBegin(h->scatter[1], h->v[2], y, INSERT_VALUES, SCATTER_FORWARD));
+  PetscCall(VecScatterEnd(h->scatter[1], h->v[2], y, INSERT_VALUES, SCATTER_FORWARD));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -3692,9 +3709,9 @@ static PetscErrorCode MatMultTranspose_Harmonic(Mat A, Vec y, Vec x)
   PetscCall(VecSet(h->v[0], 0.0));
   PetscCall(VecScatterBegin(h->scatter[1], y, h->v[0], INSERT_VALUES, SCATTER_REVERSE));
   PetscCall(VecScatterEnd(h->scatter[1], y, h->v[0], INSERT_VALUES, SCATTER_REVERSE));
-  PetscCall(KSPSolveTranspose(h->ksp, h->v[0], h->v[0]));
-  PetscCall(VecScatterBegin(h->scatter[0], h->v[0], h->v[1], INSERT_VALUES, SCATTER_FORWARD));
-  PetscCall(VecScatterEnd(h->scatter[0], h->v[0], h->v[1], INSERT_VALUES, SCATTER_FORWARD));
+  PetscCall(KSPSolveTranspose(h->ksp, h->v[0], h->v[2]));
+  PetscCall(VecScatterBegin(h->scatter[0], h->v[2], h->v[1], INSERT_VALUES, SCATTER_FORWARD));
+  PetscCall(VecScatterEnd(h->scatter[0], h->v[2], h->v[1], INSERT_VALUES, SCATTER_FORWARD));
   PetscCall(MatMultTranspose(h->A[0], h->v[1], x));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -3748,8 +3765,8 @@ static PetscErrorCode MatDestroy_Harmonic(Mat A)
     for (PetscInt i = 0; i < 3; ++i) PetscCall(ISDestroy(h->is + i));
     PetscCall(PetscFree(h->is));
   } // LCOV_EXCL_STOP
+  for (Vec &v : h->v) PetscCall(VecDestroy(&v));
   for (PetscInt i = 0; i < 2; ++i) {
-    PetscCall(VecDestroy(h->v + i));
     PetscCall(MatDestroy(h->A + i));
     PetscCall(VecScatterDestroy(h->scatter + i));
   }

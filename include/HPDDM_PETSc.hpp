@@ -23,7 +23,8 @@
 #pragma once
 
 #include <petscksp.h>
-#if defined(PETSC_PCHPDDM_MAXLEVELS) && PetscDefined(HAVE_CUPM) && PETSC_VERSION_GE(3, 27, 0)
+#if defined(PETSC_PCHPDDM_MAXLEVELS) && PETSC_VERSION_GE(3, 27, 0)
+  #include <petsc/private/matimpl.h>
   #include <petsc/private/vecimpl.h>
 #endif
 
@@ -39,6 +40,87 @@ public:
 private:
   mutable Vec b_{}, x_{};
   mutable Mat X_[2]{}, C_{}, Y_{};
+
+  template <class K>
+  PetscErrorCode applyVector(Mat A, PC pc, PetscBool host, const K *in, K *out) const
+  {
+    const bool place = host && std::is_same<PetscScalar, K>::value;
+
+    PetscFunctionBeginUser;
+    if (!b_) {
+      if (place) {
+#if defined(PETSC_PCHPDDM_MAXLEVELS) && defined(PETSC_HAVE_HPDDM) && PETSC_VERSION_GE(3, 27, 0)
+        PetscLayout rows;
+        PetscCall(MatGetLayouts(A, &rows, nullptr));
+        PetscCheck(rows->n == super::n_, rows->comm, PETSC_ERR_ARG_SIZ, "Incompatible operator and matrix row sizes");
+        PetscCall(VecCreateMPIWithLayoutAndArray_Private(rows, nullptr, &b_));
+        PetscCall(VecCreateMPIWithLayoutAndArray_Private(rows, nullptr, &x_));
+#else
+        PetscInt N;
+        PetscCall(MatGetSize(A, &N, nullptr));
+        PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, &b_));
+        PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, &x_));
+#endif
+      } else PetscCall(MatCreateVecs(A, &b_, &x_));
+    }
+    if (place) {
+      PetscCall(VecPlaceArray(b_, reinterpret_cast<const PetscScalar *>(in)));
+      PetscCall(VecPlaceArray(x_, reinterpret_cast<PetscScalar *>(out)));
+    } else {
+      PetscScalar *write;
+      PetscCall(VecGetArrayWrite(b_, &write));
+      std::copy_n(in, super::n_, write);
+      PetscCall(VecRestoreArrayWrite(b_, &write));
+    }
+#if defined(PETSC_PCHPDDM_MAXLEVELS)
+    if (pc) PetscCall(KSP_PCApply(ksp_, b_, x_));
+    else PetscCall(KSP_MatMult(ksp_, A, b_, x_));
+#else
+    if (pc) PetscCall(PCApply(pc, b_, x_));
+    else PetscCall(MatMult(A, b_, x_));
+#endif
+    if (place) {
+      PetscCall(VecResetArray(x_));
+      PetscCall(VecResetArray(b_));
+    } else {
+      const PetscScalar *read;
+      PetscCall(VecGetArrayRead(x_, &read));
+      HPDDM::copy_n(read, super::n_, out);
+      PetscCall(VecRestoreArrayRead(x_, &read));
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  template <class K>
+  PetscErrorCode createDensePair(Mat A, VecType vtype, PetscBool host, int mu, const K *in, K *out, Mat &B, Mat &Y) const
+  {
+    const MPI_Comm comm  = PetscObjectComm((PetscObject)ksp_);
+    const bool     place = host && std::is_same<PetscScalar, K>::value;
+    PetscLayout    rows;
+
+    PetscFunctionBeginUser;
+    PetscCall(MatGetLayouts(A, &rows, nullptr));
+    PetscCheck(rows->n == super::n_, comm, PETSC_ERR_ARG_SIZ, "Incompatible operator and matrix row sizes");
+#if defined(PETSC_PCHPDDM_MAXLEVELS) && PETSC_VERSION_GE(3, 27, 0)
+    PetscLayout cols = nullptr;
+    if (host && ksp_->mat_rhs) PetscCall(MatGetLayouts(ksp_->mat_rhs, nullptr, &cols));
+#endif
+    for (Mat *M : {&Y, &B}) {
+      PetscScalar *array = place ? reinterpret_cast<PetscScalar *>(M == &Y ? out : const_cast<K *>(in)) : nullptr;
+      PetscCall(MatDestroy(M));
+#if defined(PETSC_PCHPDDM_MAXLEVELS) && PETSC_VERSION_GE(3, 27, 0)
+      if (cols && cols->N == mu) {
+        PetscCall(MatCreate(comm, M));
+        PetscCall(MatSetLayouts(*M, rows, cols));
+        PetscCall(MatSetType(*M, MATDENSE));
+        PetscCall(MatSeqDenseSetPreallocation(*M, array));
+        PetscCall(MatMPIDenseSetPreallocation(*M, array));
+      } else
+#endif
+        PetscCall(MatCreateDenseFromVecType(comm, vtype, super::n_, PETSC_DECIDE, rows->N, mu, PETSC_DECIDE, array, M));
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
 
 #if defined(PETSC_PCHPDDM_MAXLEVELS) && PetscDefined(HAVE_CUPM) && PETSC_VERSION_GE(3, 27, 0)
   std::unique_ptr<class PETScDeviceOperator> device_;
@@ -192,44 +274,8 @@ public:
       PetscCall(MatGetVecType(A, &vtype));
       PetscCall(PetscStrcmpAny(vtype, &host, VECSTANDARD, VECMPI, VECSEQ, ""));
     }
-    if (mu == 1) {
-      const PetscScalar *read;
-      PetscScalar       *write;
-      if (!b_) {
-        PetscInt N;
-        PetscCall(MatGetSize(A, &N, nullptr));
-        if (host) {
-          if (std::is_same<PetscScalar, K>::value) {
-            PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&b_)));
-            PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&x_)));
-          } else {
-            PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
-            PetscCall(VecDuplicate(b_, const_cast<Vec *>(&x_)));
-          }
-        } else PetscCall(MatCreateVecs(A, const_cast<Vec *>(&b_), const_cast<Vec *>(&x_)));
-      }
-      if (std::is_same<PetscScalar, K>::value && host) {
-        PetscCall(VecPlaceArray(b_, reinterpret_cast<const PetscScalar *>(in)));
-        PetscCall(VecPlaceArray(x_, reinterpret_cast<PetscScalar *>(out)));
-      } else {
-        PetscCall(VecGetArrayWrite(b_, &write));
-        std::copy_n(in, super::n_, write);
-        PetscCall(VecRestoreArrayWrite(b_, &write));
-      }
-#if defined(PETSC_PCHPDDM_MAXLEVELS)
-      PetscCall(KSP_MatMult(ksp_, A, b_, x_));
-#else
-      PetscCall(MatMult(A, b_, x_));
-#endif
-      if (std::is_same<PetscScalar, K>::value && host) {
-        PetscCall(VecResetArray(x_));
-        PetscCall(VecResetArray(b_));
-      } else {
-        PetscCall(VecGetArrayRead(x_, &read));
-        HPDDM::copy_n(read, super::n_, out);
-        PetscCall(VecRestoreArrayRead(x_, &read));
-      }
-    } else {
+    if (mu == 1) PetscCall(applyVector(A, nullptr, host, in, out));
+    else {
       PC             pc;
       Mat           *ptr;
       PetscContainer container = nullptr;
@@ -251,16 +297,7 @@ public:
       }
       if (X_[0]) PetscCall(MatGetSize(X_[0], nullptr, &M));
       if (M != mu) {
-        PetscInt N;
-        PetscCall(MatGetSize(A, &N, nullptr));
-        PetscCall(MatDestroy(x));
-        PetscCall(MatDestroy(x + 1));
-        PetscCall(
-          MatCreateDenseFromVecType(PetscObjectComm((PetscObject)ksp_), vtype, super::n_, PETSC_DECIDE, N, mu, PETSC_DECIDE,
-                                    !flg && std::is_same<PetscScalar, K>::value && host ? reinterpret_cast<PetscScalar *>(const_cast<K *>(in)) : nullptr,
-                                    x + 1));
-        PetscCall(MatCreateDenseFromVecType(PetscObjectComm((PetscObject)ksp_), vtype, super::n_, PETSC_DECIDE, N, mu, PETSC_DECIDE,
-                                            std::is_same<PetscScalar, K>::value && host ? reinterpret_cast<PetscScalar *>(out) : nullptr, x));
+        PetscCall(createDensePair(A, vtype, host, mu, flg ? nullptr : in, out, X_[1], X_[0]));
         PetscCall(MatProductCreateWithMat(A, X_[1], nullptr, X_[0]));
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
         PetscCall(MatProductSetType(X_[0], !ksp_->transpose_solve ? MATPRODUCT_AB : MATPRODUCT_AtB));
@@ -328,7 +365,6 @@ public:
     Mat                A;
     const PetscScalar *read;
     PetscScalar       *write;
-    PetscInt           N;
     PetscBool          flg;
     VecType            vtype = VECSTANDARD;
     PetscBool          host  = PETSC_TRUE;
@@ -336,10 +372,10 @@ public:
     PetscFunctionBeginUser;
     PetscCall(KSPGetPC(ksp_, &pc));
     PetscCall(KSPGetOperators(ksp_, &A, nullptr));
-    PetscCall(MatGetSize(A, &N, nullptr));
     PetscCall(PetscObjectTypeCompareAny((PetscObject)A, &flg, MATSEQKAIJ, MATMPIKAIJ, ""));
     if (flg) {
-      PetscInt bs, n;
+      PetscInt bs, n, N;
+      PetscCall(MatGetSize(A, &N, nullptr));
       PetscCall(MatGetLocalSize(A, &n, nullptr));
       PetscCall(MatGetBlockSize(A, &bs));
       PetscCall(MatKAIJGetScaledIdentity(A, &flg));
@@ -394,14 +430,7 @@ public:
       bool     reset = false;
       if (Y_) PetscCall(MatGetSize(Y_, nullptr, &M));
       if (M != mu) {
-        PetscCall(MatDestroy(const_cast<Mat *>(&Y_)));
-        PetscCall(MatDestroy(const_cast<Mat *>(&C_)));
-        PetscCall(MatCreateDenseFromVecType(PetscObjectComm((PetscObject)ksp_), vtype, super::n_, PETSC_DECIDE, N, mu, PETSC_DECIDE,
-                                            std::is_same<PetscScalar, K>::value && host ? reinterpret_cast<PetscScalar *>(const_cast<K *>(in)) : nullptr,
-                                            const_cast<Mat *>(&C_)));
-        PetscCall(MatCreateDenseFromVecType(PetscObjectComm((PetscObject)ksp_), vtype, super::n_, PETSC_DECIDE, N, mu, PETSC_DECIDE,
-                                            std::is_same<PetscScalar, K>::value && host ? reinterpret_cast<PetscScalar *>(out) : nullptr,
-                                            const_cast<Mat *>(&Y_)));
+        PetscCall(createDensePair(A, vtype, host, mu, in, out, C_, Y_));
       } else if (std::is_same<PetscScalar, K>::value && host) {
         PetscCall(MatDensePlaceArray(C_, reinterpret_cast<PetscScalar *>(const_cast<K *>(in))));
         PetscCall(MatDensePlaceArray(Y_, reinterpret_cast<PetscScalar *>(out)));
@@ -427,40 +456,7 @@ public:
         HPDDM::copy_n(work, mu * super::n_, out);
         PetscCall(MatDenseRestoreArrayRead(Y_, &work));
       }
-    } else {
-      if (!b_) {
-        if (host) {
-          if (std::is_same<PetscScalar, K>::value) {
-            PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&b_)));
-            PetscCall(VecCreateMPIWithArray(PetscObjectComm((PetscObject)ksp_), 1, super::n_, N, nullptr, const_cast<Vec *>(&x_)));
-          } else {
-            PetscCall(VecCreateMPI(PetscObjectComm((PetscObject)ksp_), super::n_, N, const_cast<Vec *>(&b_)));
-            PetscCall(VecDuplicate(b_, const_cast<Vec *>(&x_)));
-          }
-        } else PetscCall(MatCreateVecs(A, const_cast<Vec *>(&b_), const_cast<Vec *>(&x_)));
-      }
-      if (std::is_same<PetscScalar, K>::value && host) {
-        PetscCall(VecPlaceArray(b_, reinterpret_cast<const PetscScalar *>(in)));
-        PetscCall(VecPlaceArray(x_, reinterpret_cast<PetscScalar *>(out)));
-      } else {
-        PetscCall(VecGetArrayWrite(b_, &write));
-        std::copy_n(in, super::n_, write);
-        PetscCall(VecRestoreArrayWrite(b_, &write));
-      }
-  #if defined(PETSC_PCHPDDM_MAXLEVELS)
-      PetscCall(KSP_PCApply(ksp_, b_, x_));
-  #else
-      PetscCall(PCApply(pc, b_, x_));
-  #endif
-      if (std::is_same<PetscScalar, K>::value && host) {
-        PetscCall(VecResetArray(x_));
-        PetscCall(VecResetArray(b_));
-      } else {
-        PetscCall(VecGetArrayRead(x_, &read));
-        HPDDM::copy_n(read, super::n_, out);
-        PetscCall(VecRestoreArrayRead(x_, &read));
-      }
-    }
+    } else PetscCall(applyVector(A, pc, host, in, out));
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 #endif
@@ -476,30 +472,7 @@ public:
 #if defined(PETSC_PCHPDDM_MAXLEVELS) && PetscDefined(HAVE_CUPM) && PETSC_VERSION_GE(3, 27, 0)
 class PETScDeviceOperator : public PETScOperator {
 private:
-  const PetscMemType       mtype_;
-  mutable PetscObjectState nonzero_ = -1;
-
-  PetscErrorCode multiplyBlock(Mat A, Mat B, Mat Y) const
-  {
-    Mat              productA = nullptr;
-    MatProductType   type, requested = ksp_->transpose_solve ? MATPRODUCT_AtB : MATPRODUCT_AB;
-    PetscObjectState nonzero;
-
-    PetscFunctionBeginUser;
-    PetscCall(MatProductGetType(Y, &type));
-    if (type != MATPRODUCT_UNSPECIFIED) PetscCall(MatProductGetMats(Y, &productA, nullptr, nullptr));
-    PetscCall(MatGetNonzeroState(A, &nonzero));
-    if (productA != A || type != requested || nonzero_ != nonzero) {
-      PetscCall(MatProductClear(Y));
-      PetscCall(MatProductCreateWithMat(A, B, nullptr, Y));
-      PetscCall(MatProductSetType(Y, requested));
-      PetscCall(MatProductSetFromOptions(Y));
-      PetscCall(MatProductSymbolic(Y));
-      nonzero_ = nonzero;
-    }
-    PetscCall(MatProductNumeric(Y));
-    PetscFunctionReturn(PETSC_SUCCESS);
-  }
+  const PetscMemType mtype_;
 
   template <bool place>
   PetscErrorCode vecArray(Vec v, const PetscScalar *p = nullptr) const
@@ -563,8 +536,15 @@ private:
       }
       PetscCall(MatDensePlaceArrayWithMemType(B, mtype_, in));
       PetscCall(MatDensePlaceArrayWithMemType(Y, mtype_, out));
-      if (multiply) PetscCall(multiplyBlock(A, B, Y));
-      else PetscCall(KSP_PCMatApply(ksp_, B, Y));
+      if (multiply) {
+  #if defined(PETSC_HAVE_HPDDM)
+        const MatProductType type = ksp_->transpose_solve ? MATPRODUCT_AtB : MATPRODUCT_AB;
+        PetscCall(MatProductComputeWithMat_Private(A, B, type, Y));
+  #else
+        if (ksp_->transpose_solve) PetscCall(MatTransposeMatMult(A, B, MAT_REUSE_MATRIX, PETSC_DETERMINE, &Y));
+        else PetscCall(MatMatMult(A, B, MAT_REUSE_MATRIX, PETSC_DETERMINE, &Y));
+  #endif
+      } else PetscCall(KSP_PCMatApply(ksp_, B, Y));
       PetscCall(MatDenseResetArrayWithMemType(Y, mtype_));
       PetscCall(MatDenseResetArrayWithMemType(B, mtype_));
       PetscFunctionReturn(PETSC_SUCCESS);
@@ -573,7 +553,7 @@ private:
       PetscLayout rows;
       PetscCall(MatGetLayouts(A, &rows, nullptr));
       PetscCheck(rows->n == getDof(), rows->comm, PETSC_ERR_ARG_SIZ, "Incompatible device operator and matrix row sizes");
-      if (rows->size > 1) {
+      if (PetscDefined(HAVE_HPDDM) && rows->size > 1) {
         PetscCall(VecCreateMPIWithLayoutAndArray_Private(rows, nullptr, &b_));
         PetscCall(VecSetType(b_, PetscMemTypeCUDA(mtype_) ? VECMPICUDA : VECMPIHIP));
       } else PetscCall(VecCreateMPIWithArrayAndMemType(rows->comm, mtype_, rows->bs, rows->n, rows->N, nullptr, &b_));
