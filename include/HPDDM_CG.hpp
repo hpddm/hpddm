@@ -313,9 +313,9 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
   if (m[0] <= 1)
     for (unsigned short nu = 0; nu < mu; ++nu) norm[nu] = Blas<K>::nrm2(&(info = nu + 1), gamma + mu * nu, &i_1);
   else {
-    std::fill_n(z, m[0], K());
-    for (unsigned short nu = 0; nu < m[0]; ++nu) Blas<K>::axpy(&(info = nu + 1), &(Wrapper<K>::d_1), gamma + mu * nu, &i_1, z, &i_1);
-    *norm = Blas<K>::nrm2(&(info = m[0]), z, &i_1);
+    std::fill_n(rhs, m[0], K());
+    for (unsigned short nu = 0; nu < m[0]; ++nu) Blas<K>::axpy(&(info = nu + 1), &(Wrapper<K>::d_1), gamma + mu * nu, &i_1, rhs, &i_1);
+    *norm = Blas<K>::nrm2(&(info = m[0]), rhs, &i_1);
   }
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
   A.ksp_->rnorm = static_cast<PetscReal>(*std::max_element(norm, norm + (m[0] <= 1 ? mu : 1)));
@@ -365,13 +365,13 @@ inline int IterativeMethod::BCG(const Operator &A, const K *const b, K *const x,
         rho[2 * mu * mu - 1] = HPDDM::real(Blas<K>::dot(&n, trash, &i_1, trash + n, &i_1));
       }
     } else std::fill_n(rho + (2 * mu - 1) * mu, mu + (mu * (mu + 1)) / 2, K());
-    ignore(MPI_Allreduce(MPI_IN_PLACE, rhs - (m[0] <= 1 ? mu : 1), (m[0] <= 1 ? mu : 1) + (mu * (mu + 1)) / 2, Wrapper<K>::mpi_type(),
-                         Wrapper<K>::mpi_op(MPI_SUM), comm));
-    bool converged = (mu == checkBlockConvergence<3>(id[0], HPDDM_IT(i, A), HPDDM_TOL(tol, A), mu, mu, norm, rho + 2 * mu * mu - (m[0] <= 1 ? mu : 1), 0, trash,
-                                                     (m[0] <= 1 ? 1 : mu)));
+    K *const res = rhs - (m[0] <= 1 ? mu : 1);
+    ignore(MPI_Allreduce(MPI_IN_PLACE, res, (m[0] <= 1 ? mu : 1) + (mu * (mu + 1)) / 2, Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
+    // On ranks with no rows, trash aliases rho, which is still needed by posv().
+    bool converged = (mu == checkBlockConvergence<3>(id[0], HPDDM_IT(i, A), HPDDM_TOL(tol, A), mu, mu, norm, res, 0, res, (m[0] <= 1 ? 1 : mu)));
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
     A.ksp_->rnorm = static_cast<PetscReal>(
-      *std::max_element(reinterpret_cast<underlying_type<K> *>(trash), reinterpret_cast<underlying_type<K> *>(trash) + (m[0] <= 1 ? mu : 1)));
+      *std::max_element(reinterpret_cast<underlying_type<K> *>(res), reinterpret_cast<underlying_type<K> *>(res) + (m[0] <= 1 ? mu : 1)));
     PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
     PetscCall(KSPMonitor(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm));
     PetscCall((*A.ksp_->converged)(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));
@@ -439,12 +439,12 @@ inline int IterativeMethod::BFBCG(const Operator &A, const K *const b, K *const 
   const int                       dim  = n * mu;
   const unsigned int              size = 5 * dim + (mu * (3 * mu + 1)) / 2 + mu / m[0];
   std::unique_ptr<K[]>            trashStorage(new K[size + (Wrapper<K>::is_complex ? (mu + 1) / 2 : mu)]);
-  K *const                        trash    = trashStorage.get();
-  K *const                        q        = trash + dim;
+  K *const                        q        = trashStorage.get() + dim;
   K *const                        r        = q + dim;
   K *const                        p        = r + dim;
   K *const                        z        = p + dim;
   K *const                        gamma    = z + dim;
+  K *const                        trash    = n ? trashStorage.get() : gamma + mu * mu;
   const underlying_type<K> *const d        = reinterpret_cast<const underlying_type<K> *>(A.getScaling());
   bool                            allocate = A.template start<excluded>(b, x, mu);
   std::unique_ptr<int[]>          pivotStorage(static_cast<underlying_type<K>>(tol[0]) < underlying_type<K>(-0.9) ? nullptr : new int[mu]);
@@ -473,13 +473,14 @@ inline int IterativeMethod::BFBCG(const Operator &A, const K *const b, K *const 
     return 0;
   }
 #endif
-  underlying_type<K> *const norm = reinterpret_cast<underlying_type<K> *>(trash + size);
+  underlying_type<K> *const norm = reinterpret_cast<underlying_type<K> *>(trashStorage.get() + size);
   if (m[0] <= 1)
     for (unsigned short nu = 0; nu < mu; ++nu) norm[nu] = Blas<K>::nrm2(&(info = nu + 1), gamma + mu * nu, &i_1);
   else {
-    std::fill_n(trash, m[0], K());
-    for (unsigned short nu = 0; nu < m[0]; ++nu) Blas<K>::axpy(&(info = nu + 1), &(Wrapper<K>::d_1), gamma + mu * nu, &i_1, trash, &i_1);
-    *norm = Blas<K>::nrm2(&(info = m[0]), trash, &i_1);
+    std::fill_n(trash, deflated, K());
+    for (int nu = 0; nu < (pivoted ? mu : deflated); ++nu)
+      Blas<K>::axpy(&(info = std::min(nu + 1, deflated)), &(Wrapper<K>::d_1), gamma + mu * nu, &i_1, trash, &i_1);
+    *norm = Blas<K>::nrm2(&deflated, trash, &i_1);
   }
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
   A.ksp_->rnorm = static_cast<PetscReal>(*std::max_element(norm, norm + (m[0] <= 1 ? deflated : 1)));
@@ -527,10 +528,10 @@ inline int IterativeMethod::BFBCG(const Operator &A, const K *const b, K *const 
       }
     } else std::fill_n(alpha, deflated * mu + mu / m[0], K());
     ignore(MPI_Allreduce(MPI_IN_PLACE, alpha, deflated * mu + mu / m[0], Wrapper<K>::mpi_type(), Wrapper<K>::mpi_op(MPI_SUM), comm));
-    bool converged = (mu == checkBlockConvergence<6>(id[0], HPDDM_IT(i, A), HPDDM_TOL(tol[1], A), mu, deflated, norm, res, 0, trash, m[0]));
+    bool converged = (mu == checkBlockConvergence<6>(id[0], HPDDM_IT(i, A), HPDDM_TOL(tol[1], A), mu, deflated, norm, res, 0, res, m[0]));
 #if defined(PETSC_PCHPDDM_MAXLEVELS)
     A.ksp_->rnorm = static_cast<PetscReal>(
-      *std::max_element(reinterpret_cast<underlying_type<K> *>(trash), reinterpret_cast<underlying_type<K> *>(trash) + deflated));
+      *std::max_element(reinterpret_cast<underlying_type<K> *>(res), reinterpret_cast<underlying_type<K> *>(res) + (m[0] <= 1 ? deflated : 1)));
     PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
     PetscCall(KSPMonitor(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm));
     PetscCall((*A.ksp_->converged)(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));

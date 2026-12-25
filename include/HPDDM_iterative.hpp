@@ -667,8 +667,10 @@ private:
       int info;
       Lapack<K>::pstrf("U", &k, R, &k, piv, &rank, &(Wrapper<underlying_type<K>>::d_0), reinterpret_cast<underlying_type<K> *>(work), &info);
       while (rank > 1 && HPDDM::abs(R[(static_cast<std::ptrdiff_t>(rank) - 1) * (k + 1)] / R[0]) <= tol) --rank;
-      Lapack<K>::lapmt(&i_1, &n, &k, Q, &n, piv);
-      if (!excluded && n) Blas<K>::trsm("R", "U", "N", "N", &n, &rank, &(Wrapper<K>::d_1), R, &k, Q, &n);
+      if (!excluded && n) {
+        Lapack<K>::lapmt(&i_1, &n, &k, Q, &n, piv);
+        Blas<K>::trsm("R", "U", "N", "N", &n, &rank, &(Wrapper<K>::d_1), R, &k, Q, &n);
+      }
       return true;
     }
   }
@@ -715,8 +717,9 @@ private:
         for (unsigned short nu = 0; nu < mu; ++nu) Blas<K>::trsm("R", "U", "N", "N", &n, &rank, &(Wrapper<K>::d_1), R + nu * k * ldr, &ldr, Q + nu * n, &ldv);
     } else {
       if (!work) work = R;
-      K *const pt = H ? work : ((d || work == R) ? work + k * k * mu : work);
-      if (H) work = H;
+      K *const coeff = mu == 1 && ldr == k && work != R ? R : H;
+      K *const pt    = coeff ? work : ((d || work == R) ? work + k * k * mu : work);
+      if (coeff) work = coeff;
       for (unsigned short xi = 0; xi < rank; ++xi) {
         if (xi > 0) orthogonalization<excluded>(id - 1, n, xi, mu, Q, Q + xi * ldv, work + xi * k * mu, d, pt, comm);
         if (d)
