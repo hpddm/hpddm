@@ -47,7 +47,7 @@ public:
   #include <quadmath.h>
 namespace std
 {
-  #if defined(PETSC_PCHPDDM_MAXLEVELS) && !defined(__MINGW32__) && (!defined(__GNUC__) || __GNUC__ < 14)
+  #if defined(PETSC_PCHPDDM_MAXLEVELS) && !defined(__MINGW32__) && (!defined(_GLIBCXX_RELEASE) || _GLIBCXX_RELEASE < 14)
 template <>
 class numeric_limits<__float128> {
 public:

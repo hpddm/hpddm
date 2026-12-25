@@ -459,5 +459,27 @@ public:
     if (const Header *header = reinterpret_cast<const Header *>(storage_)) return {header->mu, header->k};
     return {0, 0};
   }
+  template <class From, class To>
+  void convert(std::size_t n)
+  {
+    if (!storage_) return;
+    const std::pair<unsigned short, unsigned short> dim   = k();
+    const std::size_t                               count = n * dim.first * dim.second * (std::is_same<K, underlying_type<K>>::value ? 1 : 2);
+    const unsigned char                            *src   = storage_ + sizeof(Header);
+    OptionsPrefix                                   next;
+    if (sizeof(To) > sizeof(From)) {
+      const std::uintmax_t rows = (static_cast<std::uintmax_t>(n) * sizeof(To) + sizeof(underlying_type<K>) - 1) / sizeof(underlying_type<K>);
+      if (rows > std::numeric_limits<int>::max()) throw std::bad_array_new_length();
+      next.allocate(static_cast<int>(rows), dim.first, dim.second);
+      std::swap(storage_, next.storage_);
+    }
+    // Load each component before narrowing in place. The next solve recomputes the image of the basis.
+    To *dst = reinterpret_cast<To *>(storage());
+    for (std::size_t i = 0; i < count; ++i) {
+      From value;
+      std::memcpy(&value, src + i * sizeof(From), sizeof(From));
+      dst[i] = static_cast<To>(value);
+    }
+  }
 };
 } // namespace HPDDM

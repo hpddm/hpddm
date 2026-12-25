@@ -48,14 +48,17 @@ public:
     std::fill_n(X_, 2, nullptr);
   }
   PETScOperator(const KSP &ksp, PetscInt n, PetscInt) : PETScOperator(ksp, n) { }
-  ~PETScOperator()
+  ~PETScOperator() { PetscCallVoid(reset()); }
+  PetscErrorCode reset()
   {
-    PetscCallVoid(MatDestroy(&Y_));
-    PetscCallVoid(MatDestroy(&C_));
-    PetscCallVoid(MatDestroy(X_));
-    PetscCallVoid(MatDestroy(X_ + 1));
-    PetscCallVoid(VecDestroy(&x_));
-    PetscCallVoid(VecDestroy(&b_));
+    PetscFunctionBeginUser;
+    PetscCall(MatDestroy(&Y_));
+    PetscCall(MatDestroy(&C_));
+    PetscCall(MatDestroy(X_));
+    PetscCall(MatDestroy(X_ + 1));
+    PetscCall(VecDestroy(&x_));
+    PetscCall(VecDestroy(&b_));
+    PetscFunctionReturn(PETSC_SUCCESS);
   }
   template <class K>
   PetscErrorCode GMV(const K *const in, K *const out, const int &mu = 1) const
