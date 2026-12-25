@@ -265,6 +265,7 @@ test_bin/custom_operator_c: ${TOP_DIR}/${BIN_DIR}/custom_operator_c
 	${MPIRUN} 4 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 100 -mu 3 -hpddm_krylov_method bgcrodr -hpddm_gmres_restart 2 -hpddm_recycle 1 -hpddm_deflation_tol 0.01 -hpddm_tol 1e-10
 	${MPIRUN} 2 ${TOP_DIR}/${BIN_DIR}/custom_operator_c -n 64 -mu 1 -hpddm_krylov_method bgmres -hpddm_enlarge_krylov_subspace 2 -hpddm_tol 1e-10
 	for OPTS in \
+	  "-mu 1 -hpddm_krylov_method gmres -hpddm_enlarge_krylov_subspace 2 -hpddm_variant left -hpddm_tol 1e-5 -hpddm_max_it 5" \
 	  "-mu 2 -hpddm_krylov_method bcg -hpddm_qr mgs -hpddm_tol 1e-10" \
 	  "-mu 2 -hpddm_krylov_method bfbcg -hpddm_deflation_tol 1e-10 -hpddm_tol 1e-10" \
 	  "-mu 2 -hpddm_krylov_method bgmres -hpddm_orthogonalization mgs -hpddm_tol 1e-10 -hpddm_max_it 9"; do \

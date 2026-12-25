@@ -134,7 +134,8 @@ private:
   }
   template <char T, class K>
   static unsigned short checkBlockConvergence(const char verbosity, const int i, const underlying_type<K> &tol, const int mu, const int d,
-                                              const underlying_type<K> *const norm, const K *const res, const int ldh, K *const work, const unsigned short t)
+                                              const underlying_type<K> *const norm, const K *const res, const int ldh, K *const work, const unsigned short t,
+                                              const K *const reconstruction = nullptr)
   {
     underlying_type<K> *pt   = reinterpret_cast<underlying_type<K> *>(work);
     unsigned short      conv = 0;
@@ -154,9 +155,10 @@ private:
       }
     } else {
       std::fill_n(work, d, K());
-      for (unsigned short nu = 0; nu < t; ++nu) {
-        int dim = nu + 1;
-        Blas<K>::axpy(&dim, &(Wrapper<K>::d_1), res + nu * ldh, &i_1, work, &i_1);
+      for (int nu = 0; nu < d; ++nu) {
+        K weight(1);
+        for (int j = d; j < t; ++j) weight += reconstruction[nu + j * ldh];
+        Blas<K>::axpy(&d, &weight, res + nu * ldh, &i_1, work, &i_1);
       }
       *pt = Blas<K>::nrm2(&d, work, &i_1);
       if (((tol > underlying_type<K>() && *pt / *norm <= tol) || (tol < underlying_type<K>() && *pt <= -tol))) ++conv;
@@ -485,26 +487,27 @@ private:
   }
 #endif
   template <bool excluded, class Operator, class K>
-  static int initializeNorm(const Operator &A, const char variant, const K *const b, K *const x, K *const v, const int n, K *work,
+  static int initializeNorm(const Operator &A, const char variant, const K *const b, K *const x, K *const v, const int n, K *const scratch,
                             underlying_type<K> *const norm, const unsigned short mu, const unsigned short k, bool &allocate)
   {
     allocate                          = A.template start<excluded>(b, x, mu);
     const underlying_type<K> *const d = reinterpret_cast<const underlying_type<K> *>(A.getScaling());
+    if (variant == HPDDM_VARIANT_LEFT) HPDDM_CALL(A.template apply<excluded>(b, v, mu, scratch));
+    const K *work = variant == HPDDM_VARIANT_LEFT ? v : b;
+    if (k > 1) {
+      std::fill_n(scratch, n, K());
+      for (unsigned short nu = 0; nu < k; ++nu) Blas<K>::axpy(&n, &(Wrapper<K>::d_1), work + nu * n, &i_1, scratch, &i_1);
+      work = scratch;
+    }
     if (variant == HPDDM_VARIANT_LEFT) {
-      HPDDM_CALL(A.template apply<excluded>(b, v, mu, work));
       if (d)
-        for (unsigned short nu = 0; nu < mu; ++nu) {
-          norm[nu / k] = 0.0;
-          for (int i = 0; i < n; ++i) norm[nu / k] += d[i] * HPDDM::norm(v[i + nu * n]);
+        for (unsigned short nu = 0; nu < mu / k; ++nu) {
+          norm[nu] = 0.0;
+          for (int i = 0; i < n; ++i) norm[nu] += d[i] * HPDDM::norm(work[i + nu * n]);
         }
       else
-        for (unsigned short nu = 0; nu < mu; ++nu) norm[nu / k] = HPDDM::real(Blas<K>::dot(&n, v + nu * n, &i_1, v + nu * n, &i_1));
+        for (unsigned short nu = 0; nu < mu / k; ++nu) norm[nu] = HPDDM::real(Blas<K>::dot(&n, work + nu * n, &i_1, work + nu * n, &i_1));
     } else {
-      if (k <= 1) work = const_cast<K *>(b);
-      else {
-        std::fill_n(work, n, K());
-        for (unsigned short nu = 0; nu < k; ++nu) Blas<K>::axpy(&n, &(Wrapper<K>::d_1), b + nu * n, &i_1, work, &i_1);
-      }
       const std::unordered_map<unsigned int, typename Operator::scalar_type> map = A.boundaryConditions();
       for (unsigned short nu = 0; nu < mu / k; ++nu) {
         norm[nu] = 0.0;
@@ -1179,11 +1182,14 @@ public:
     #if HPDDM_MIXED_PRECISION
   opt[prefix + "variant"] = HPDDM_VARIANT_FLEXIBLE;
     #endif
-  unsigned short k      = opt.val<unsigned short>(prefix + "enlarge_krylov_subspace", 0);
-  const char     method = opt.val<char>(prefix + "krylov_method");
+  unsigned short k = opt.val<unsigned short>(prefix + "enlarge_krylov_subspace", 0);
   #else
-    unsigned short k = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl[reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl[0] != HPDDM_KRYLOV_METHOD_BFBCG];
-    char           method = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl[0];
+    KSP_HPDDM *const     data        = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data);
+    const char           method      = data->cntl[0];
+    const bool           block       = method == HPDDM_KRYLOV_METHOD_BFBCG || method == HPDDM_KRYLOV_METHOD_BGMRES || method == HPDDM_KRYLOV_METHOD_BGCRODR;
+    unsigned short      &enlargement = data->scntl[method != HPDDM_KRYLOV_METHOD_BFBCG];
+    const unsigned short requested   = block ? enlargement : 0;
+    unsigned short       k           = requested;
   #endif
   K *sx = nullptr;
   K *sb = nullptr;
@@ -1196,6 +1202,12 @@ public:
   std::unique_ptr<K[]> sbStorage(sb != b ? sb : nullptr);
   std::unique_ptr<K[]> sxStorage(sx != x ? sx : nullptr);
   int                  it;
+  #if defined(PETSC_PCHPDDM_MAXLEVELS)
+  // Preprocessing can reduce the requested enlargement, in particular when the input is already a block.
+  if (block) enlargement = k;
+  #else
+    const char method = opt.val<char>(prefix + "krylov_method");
+  #endif
   switch (method) {
   case HPDDM_KRYLOV_METHOD_NONE: {
     const bool allocate = A.template start<excluded>(sb, sx, k * mu);
@@ -1238,6 +1250,9 @@ public:
   default:
     it = GMRES<excluded>(A, sb, sx, k * mu, comm);
   }
+  #if defined(PETSC_PCHPDDM_MAXLEVELS)
+  if (block) enlargement = requested;
+  #endif
   HPDDM_CALL(it);
   if (HPDDM_IT(it, A) >= 0) {
     postprocess<excluded>(A, b, sb, x, sx, k);

@@ -710,8 +710,14 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
 #endif
 #if HPDDM_PETSC
     if (HPDDM_IT(j, A) == 1) {
-      A.ksp_->rnorm = static_cast<PetscReal>(HPDDM::abs(s[0]));
-      for (unsigned short nu = 1; nu < mu; ++nu) A.ksp_->rnorm = std::max(A.ksp_->rnorm, PetscReal(HPDDM::abs(s[static_cast<std::ptrdiff_t>(nu) * (mu + 1)])));
+      if (m[1] > 1) {
+        std::fill_n(Ax, N, K());
+        for (int nu = 0; nu < (pivoted ? mu : N); ++nu) Blas<K>::axpy(&(info = std::min(nu + 1, N)), &(Wrapper<K>::d_1), s + nu * mu, &i_1, Ax, &i_1);
+        A.ksp_->rnorm = static_cast<PetscReal>(Blas<K>::nrm2(&N, Ax, &i_1));
+      } else {
+        A.ksp_->rnorm = static_cast<PetscReal>(HPDDM::abs(s[0]));
+        for (int nu = 1; nu < N; ++nu) A.ksp_->rnorm = std::max(A.ksp_->rnorm, PetscReal(HPDDM::abs(s[static_cast<std::ptrdiff_t>(nu) * (mu + 1)])));
+      }
       PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
       PetscCall(KSPMonitor(A.ksp_, 0, A.ksp_->rnorm));
       if (!pivoted && N != mu) A.ksp_->reason = KSP_DIVERGED_BREAKDOWN;
@@ -779,10 +785,10 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
         i = HPDDM_IT(j, A) = 0;
         break;
       }
-      bool converged = (mu == checkBlockConvergence<5>(id[0], HPDDM_IT(j, A), HPDDM_TOL(tol[1], A), mu, deflated, norm, s + deflated * i, ldh, Ax, m[1]));
+      bool converged = (mu == checkBlockConvergence<5>(id[0], HPDDM_IT(j, A), HPDDM_TOL(tol[1], A), mu, deflated, norm, s + deflated * i, ldh, Ax, m[1], s));
 #if HPDDM_PETSC
       A.ksp_->rnorm = static_cast<PetscReal>(
-        *std::max_element(reinterpret_cast<underlying_type<K> *>(Ax), reinterpret_cast<underlying_type<K> *>(Ax) + deflated));
+        *std::max_element(reinterpret_cast<underlying_type<K> *>(Ax), reinterpret_cast<underlying_type<K> *>(Ax) + (m[1] > 1 ? 1 : deflated)));
       PetscCall(KSPLogResidualHistory(A.ksp_, A.ksp_->rnorm));
       PetscCall(KSPMonitor(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm));
       PetscCall((*A.ksp_->converged)(A.ksp_, HPDDM_IT(j, A), A.ksp_->rnorm, &A.ksp_->reason, A.ksp_->cnvP));
