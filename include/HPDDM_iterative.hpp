@@ -700,7 +700,7 @@ private:
          *  Computes a QR decomposition of a distributed matrix. */
   template <bool excluded, class K>
   static int QR(const char id, const int n, const int k, K *const Q, K *const R, const int ldr, const underlying_type<K> *const d, K *work,
-                const MPI_Comm &comm, bool update = true, const int mu = 1)
+                const MPI_Comm &comm, bool update = true, const int mu = 1, K *const H = nullptr)
   {
     const int ldv  = mu * n;
     int       rank = k;
@@ -709,13 +709,14 @@ private:
       int info;
       for (unsigned short nu = 0; nu < mu; ++nu) {
         Lapack<K>::potrf("U", &k, R + nu * k * ldr, &ldr, &info);
-        if (info > 0) rank = info - 1;
+        if (info > 0) rank = std::min(rank, info - 1);
       }
       if (!excluded && n && update)
         for (unsigned short nu = 0; nu < mu; ++nu) Blas<K>::trsm("R", "U", "N", "N", &n, &rank, &(Wrapper<K>::d_1), R + nu * k * ldr, &ldr, Q + nu * n, &ldv);
     } else {
       if (!work) work = R;
-      K *const pt = (d || work == R) ? work + k * k * mu : work;
+      K *const pt = H ? work : ((d || work == R) ? work + k * k * mu : work);
+      if (H) work = H;
       for (unsigned short xi = 0; xi < rank; ++xi) {
         if (xi > 0) orthogonalization<excluded>(id - 1, n, xi, mu, Q, Q + xi * ldv, work + xi * k * mu, d, pt, comm);
         if (d)
@@ -739,7 +740,18 @@ private:
       if (work != R) {
         for (unsigned short nu = 0; nu < mu; ++nu)
           for (unsigned short i = 0; i < rank; ++i)
-            for (unsigned short j = 0; j < rank; ++j) R[(nu * k + i) * ldr + j] = work[(i * k + j) * mu + nu];
+            for (unsigned short j = 0; j <= i; ++j) R[(nu * k + i) * ldr + j] = work[(i * k + j) * mu + nu];
+      }
+    }
+    // Cholesky can succeed on a numerically dependent recycle image.
+    if (H && rank == k) {
+      const underlying_type<K> tol = HPDDM::sqrt(k * std::numeric_limits<underlying_type<K>>::epsilon());
+      for (int j = 0; j < k; ++j) {
+        const int length = j + 1;
+        for (int nu = 0; nu < mu; ++nu) {
+          const K *column = R + (nu * k + j) * ldr;
+          if (!(HPDDM::abs(column[j]) > tol * Blas<K>::nrm2(&length, column, &i_1))) return j;
+        }
       }
     }
     return rank;

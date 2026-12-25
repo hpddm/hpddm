@@ -65,8 +65,7 @@ int main(int argc, char **argv)
               std::forward_as_tuple("symmetric_csr=(0|1)", "Assemble symmetric matrices.", HPDDM::Option::Arg::argument),                                    //
               std::forward_as_tuple("nonuniform=(0|1)", "Use a different number of eigenpairs to compute on each subdomain.", HPDDM::Option::Arg::argument), //
               std::forward_as_tuple("prefix=<string>", "Use a prefix.", HPDDM::Option::Arg::argument),                                                       //
-              std::forward_as_tuple("recycle_check=(0|1)", "Check that a recycled subspace preserves a converged initial guess.",
-                                    HPDDM::Option::Arg::argument) //
+              std::forward_as_tuple("recycle_check=(0|1)", "Check reuse of a saved Krylov subspace.", HPDDM::Option::Arg::argument)                          //
 #endif
             });
   std::string prefix;
@@ -88,7 +87,8 @@ int main(int argc, char **argv)
 #else
   int mu = opt.app()["generate_random_rhs"];
 #endif
-  int status = 0;
+  const bool recycle = opt.app().find("recycle_check") != opt.app().cend() && (opt.app()["recycle_check"] == 1);
+  int        status  = 0;
   if (sizeWorld > 1) {
     /*# Creation #*/
     HPDDM::Schwarz<SUBDOMAIN, COARSEOPERATOR, symCoarse, K> A;
@@ -128,7 +128,6 @@ int main(int argc, char **argv)
       /*# FactorizationEnd #*/
     }
     A.callNumfact();
-    const bool recycle = opt.app().find("recycle_check") != opt.app().cend() && (opt.app()["recycle_check"] == 1);
     if (recycle && A.k() != std::pair<unsigned short, unsigned short>{}) status = 1;
     /*# Solution #*/
     int it = HPDDM::IterativeMethod::solve(A, f, sol, mu, A.getCommunicator());
@@ -170,7 +169,14 @@ int main(int argc, char **argv)
       SUBDOMAIN<K> S;
       S.numfact(Mat);
       S.solve(f, sol, mu);
-    } else it = HPDDM::IterativeMethod::solve(CustomOperator(Mat), f, sol, mu, MPI_COMM_SELF);
+    } else {
+      CustomOperator A(Mat);
+      if (recycle) {
+        const unsigned short k = opt.val<unsigned short>("gmres_restart", 40) + 1;
+        std::fill_n(A.allocate(ndof, mu, k), static_cast<std::size_t>(ndof) * mu * k, K{1});
+      }
+      it = HPDDM::IterativeMethod::solve(A, f, sol, mu, MPI_COMM_SELF);
+    }
     HPDDM::underlying_type<K> *nrmb = new HPDDM::underlying_type<K>[2 * static_cast<std::size_t>(mu)];
     for (unsigned short nu = 0; nu < mu; ++nu) nrmb[nu] = HPDDM::Blas<K>::nrm2(&ndof, f + static_cast<std::ptrdiff_t>(nu) * ndof, &(HPDDM::i_1));
     K *tmp = new K[static_cast<std::size_t>(mu) * ndof];
@@ -187,7 +193,7 @@ int main(int argc, char **argv)
       std::cout << std::scientific << nrmAx[nu] << " / " << nrmb[nu];
       if (mu > 1) std::cout << " (rhs #" << nu + 1 << ")";
       std::cout << std::endl;
-      if (nrmAx[nu] / nrmb[nu] > (std::is_same<double, HPDDM::underlying_type<K>>::value ? 1.0e-6 : 1.0e-2)) status = 1;
+      if (!(nrmAx[nu] / nrmb[nu] <= (std::is_same<double, HPDDM::underlying_type<K>>::value ? 1.0e-6 : 1.0e-2))) status = 1;
     }
     if (it > 75) status = 1;
     delete[] tmp;

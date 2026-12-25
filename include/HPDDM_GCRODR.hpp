@@ -46,6 +46,7 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
   unsigned short *m  = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl;
   char           *id = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl;
 #endif
+  const int requested = k;
   if (k <= 0) {
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)
     if (id[0]) std::cout << "WARNING -- please choose a positive number of Ritz vectors to compute, now switching to GMRES" << std::endl;
@@ -63,13 +64,15 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
   K                              *U = reinterpret_cast<K *>(A.storage()), *C = nullptr;
   if (U) {
     const std::pair<unsigned short, unsigned short> storage = A.k();
-    k                                                       = storage.second;
-    if (storage.first != mu) {
-      const std::size_t    ld = static_cast<std::size_t>(storage.first) * n, rows = 2 * static_cast<std::size_t>(k), size = rows * ldv;
+    k                                                       = std::min<int>(storage.second, m[0] - 1);
+    if (storage.first != mu || storage.second != k) {
+      const std::size_t    ld = static_cast<std::size_t>(storage.first) * n, rows = id[4] / 4 ? 2 * k : k, size = rows * ldv;
       std::unique_ptr<K[]> work(new K[size]);
-      for (std::size_t i = 0; i < rows; ++i)
+      for (std::size_t i = 0; i < rows; ++i) {
+        const std::size_t src = i < static_cast<std::size_t>(k) ? i : i - k + storage.second;
         for (unsigned short nu = 0; nu < mu; ++nu)
-          std::copy_n(U + static_cast<std::ptrdiff_t>(nu % storage.first) * n + i * ld, n, work.get() + static_cast<std::ptrdiff_t>(nu) * n + i * ldv);
+          std::copy_n(U + static_cast<std::ptrdiff_t>(nu % storage.first) * n + src * ld, n, work.get() + static_cast<std::ptrdiff_t>(nu) * n + i * ldv);
+      }
       U = IterativeMethod::allocate<K>(A, n, mu, k);
       std::copy_n(work.get(), size, U);
     }
@@ -124,7 +127,13 @@ inline int IterativeMethod::GCRODR(const Operator &A, const K *const b, K *const
           if (!excluded) HPDDM_CALL(A.GMV(pt, *v, mu * k));
           HPDDM_CALL(A.template apply<excluded>(*v, C, mu * k));
         } else if (!excluded) HPDDM_CALL(A.GMV(pt, C, mu * k));
-        QR<excluded>((id[2] >> 2) & 7, n, k, C, *save, k, d, *v + (id[1] == HPDDM_VARIANT_RIGHT ? ldv * (i + 1) : 0), comm, true, mu);
+        if (QR<excluded>((id[2] >> 2) & 7, n, k, C, *save, k, d, *v + (id[1] == HPDDM_VARIANT_RIGHT ? ldv * (i + 1) : 0), comm, true, mu, *H) != k) {
+          const_cast<Operator &>(A).destroy();
+          U = C = nullptr;
+          k     = requested;
+          if (id[1] == HPDDM_VARIANT_LEFT && HPDDM_GUESS_ZERO(A)) std::copy_n(v[i], ldv, *v);
+          continue;
+        }
         if (!excluded && n) {
           if (id[1] == HPDDM_VARIANT_RIGHT)
             for (unsigned short nu = 0; nu < mu; ++nu) Blas<K>::trsm("R", "U", "N", "N", &n, &k, &(Wrapper<K>::d_1), *save + nu * k * k, &k, pt + nu * n, &ldv);
@@ -555,6 +564,7 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
   unsigned short *m   = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->scntl;
   char           *id  = reinterpret_cast<KSP_HPDDM *>(A.ksp_->data)->cntl;
 #endif
+  const int requested = k;
   if (k <= 0) {
 #if !defined(PETSC_PCHPDDM_MAXLEVELS)
     if (id[0]) std::cout << "WARNING -- please choose a positive number of Ritz vectors to compute, now switching to BGMRES" << std::endl;
@@ -580,6 +590,16 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
     } else {
       k = (storage.first >= mu ? storage.second : (storage.second * storage.first) / mu);
       C = U + storage.first * storage.second * n;
+      if (k >= m[0]) {
+        k                          = m[0] - 1;
+        const std::size_t    count = static_cast<std::size_t>(k) * ldv;
+        std::unique_ptr<K[]> work(new K[id[4] / 4 ? 2 * count : count]);
+        std::copy_n(U, count, work.get());
+        if (id[4] / 4) std::copy_n(C, count, work.get() + count);
+        U = IterativeMethod::allocate<K>(A, n, mu, k);
+        C = U + count;
+        std::copy_n(work.get(), id[4] / 4 ? 2 * count : count, U);
+      }
     }
   }
   int lwork = mu * (d ? (n + (id[1] == HPDDM_VARIANT_RIGHT ? std::max(n, ldh) : ldh)) : std::max((id[1] == HPDDM_VARIANT_RIGHT ? 2 : 1) * n, ldh));
@@ -644,7 +664,13 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
           if (!excluded) HPDDM_CALL(A.GMV(pt, *v + ldv, bK));
           HPDDM_CALL(A.template apply<excluded>(*v + ldv, C, bK));
         } else if (!excluded) HPDDM_CALL(A.GMV(pt, C, bK));
-        QR<excluded>((id[2] >> 2) & 7, n, bK, C, *save, bK, d, *v + ldv * (id[1] == HPDDM_VARIANT_RIGHT ? (k + 1) : 1), comm);
+        if (QR<excluded>((id[2] >> 2) & 7, n, bK, C, *save, bK, d, *v + ldv * (id[1] == HPDDM_VARIANT_RIGHT ? (k + 1) : 1), comm, true, 1, *H) != bK) {
+          const_cast<Operator &>(A).destroy();
+          U = C = nullptr;
+          k     = requested;
+          std::fill_n(*save, bK * bK, K());
+          continue;
+        }
         if (!excluded && n) {
           if (id[1] == HPDDM_VARIANT_RIGHT) Blas<K>::trsm("R", "U", "N", "N", &n, &bK, &(Wrapper<K>::d_1), *save, &bK, pt, &n);
           Blas<K>::trsm("R", "U", "N", "N", &n, &bK, &(Wrapper<K>::d_1), *save, &bK, U, &n);
@@ -708,6 +734,7 @@ inline int IterativeMethod::BGCRODR(const Operator &A, const K *const b, K *cons
       if (U && N != (deflated == -1 ? mu : deflated)) {
         const_cast<Operator &>(A).destroy();
         U = C = nullptr;
+        k     = requested;
       }
       deflated = N;
       dim      = deflated * (HPDDM_IT(j, A) - 1 + m[0] > HPDDM_MAX_IT(m[2], A) ? HPDDM_MAX_IT(m[2], A) - HPDDM_IT(j, A) + 1 : m[0]);

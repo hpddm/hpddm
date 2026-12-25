@@ -363,6 +363,8 @@ ifdef EIGENSOLVER
 endif
 
 test_bin/schwarz_cpp_custom_operator: ${TOP_DIR}/${BIN_DIR}/schwarz_cpp
+	${MPIRUN} 1 ${SEP}${TOP_DIR}/${BIN_DIR}/schwarz_cpp -hpddm_schwarz_method none -Nx 10 -Ny 10 -hpddm_krylov_method gcrodr -hpddm_gmres_restart 8 -hpddm_recycle 2 -recycle_check 1
+	${MPIRUN} 1 ${SEP}${TOP_DIR}/${BIN_DIR}/schwarz_cpp -hpddm_schwarz_method none -Nx 10 -Ny 10 -hpddm_krylov_method bgcrodr -hpddm_gmres_restart 8 -hpddm_recycle 2 -recycle_check 1
 	${MPIRUN} 1 ${SEP}${TOP_DIR}/${BIN_DIR}/schwarz_cpp -hpddm_schwarz_method none -Nx 10 -Ny 10 -hpddm_krylov_method bgcrodr -hpddm_gmres_restart 8 -hpddm_recycle 2
 	${MPIRUN} 1 ${SEP}${TOP_DIR}/${BIN_DIR}/schwarz_cpp -hpddm_verbosity -hpddm_schwarz_method none -Nx 1 -Ny 3 -generate_random_rhs 2 -hpddm_krylov_method bgmres -hpddm_qr mgs
 	${MPIRUN} 1 ${SEP}${TOP_DIR}/${BIN_DIR}/schwarz_cpp -hpddm_verbosity -hpddm_schwarz_method none -Nx 10 -Ny 10
