@@ -83,33 +83,25 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
         norm[nu] = HPDDM::sqrt(norm[nu]);
 #if !HPDDM_PETSC
         if (norm[nu] < underlying_type<K>(HPDDM_EPS)) norm[nu] = 1.0;
-        if (sn[nu] < static_cast<underlying_type<K>>(std::pow(std::numeric_limits<underlying_type<K>>::epsilon(), 2))) {
-          HPDDM_IT(j, A) = 0;
-          break;
-        }
+        if (sn[nu] < static_cast<underlying_type<K>>(std::pow(std::numeric_limits<underlying_type<K>>::epsilon(), 2))) hasConverged[nu] = 0;
 #endif
       }
-    } else ignore(MPI_Allreduce(MPI_IN_PLACE, sn, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
 #if !HPDDM_PETSC
-    if (HPDDM_IT(j, A) == 0) {
-      std::fill_n(hasConverged, mu, 0);
-      break;
-    }
+      if (std::find(hasConverged, hasConverged + mu, -m[0]) == hasConverged + mu) {
+        HPDDM_IT(j, A) = 0;
+        break;
+      }
 #endif
+    } else ignore(MPI_Allreduce(MPI_IN_PLACE, sn, mu, Wrapper<K>::mpi_underlying_type(), Wrapper<underlying_type<K>>::mpi_op(MPI_SUM), comm));
     for (unsigned short nu = 0; nu < mu; ++nu) {
       if (hasConverged[nu] > 0) hasConverged[nu] = 0;
       s[nu] = HPDDM::sqrt(sn[nu]);
-#if HPDDM_PETSC
       if (hasConverged[nu] == -m[0] && HPDDM::abs(s[nu]) != underlying_type<K>())
         std::for_each(*v + nu * n, *v + (nu + 1) * n, [divisor = s[nu]](K &y) { y /= divisor; });
       else {
-        /* freeze a column whose residual is exactly zero, e.g., solved exactly before a restart; its zero residual is then reported to PETSc, which locks it */
         std::fill_n(*v + nu * n, n, K());
         hasConverged[nu] = 0;
       }
-#else
-      std::for_each(*v + nu * n, *v + (nu + 1) * n, [divisor = s[nu]](K &y) { y /= divisor; });
-#endif
     }
 #if HPDDM_PETSC
     if (HPDDM_IT(j, A) == 1) {
@@ -140,8 +132,8 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
         HPDDM_CALL(A.template apply<excluded>(v[i], id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, mu, v[i + 1]));
         if (!excluded) HPDDM_CALL(A.GMV(id[1] == HPDDM_VARIANT_FLEXIBLE ? v[i + m[0] + 1] : Ax, v[i + 1], mu));
       }
-#if HPDDM_PETSC
       Arnoldi<excluded, K>(id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm, nullptr, 0, hasConverged);
+#if HPDDM_PETSC
       for (unsigned short nu = 0; nu < mu; ++nu) residual[nu] = hasConverged[nu] != -m[0] ? PetscReal() : static_cast<PetscReal>(HPDDM::abs(s[i * mu + nu]));
       PetscCall(KSPHPDDMConvergenceUpdate_Private(A.ksp_, HPDDM_IT(j, A), residual.get(), &locked));
       for (unsigned short nu = 0; nu < mu; ++nu)
@@ -151,7 +143,6 @@ inline int IterativeMethod::GMRES(const Operator &A, const K *const b, K *const 
         }
       if (A.ksp_->reason) {
 #else
-      Arnoldi<excluded>(id[2], m[0], H, v, s, sn, n, i++, mu, d, Ax, comm);
       checkConvergence<0>(id[0], HPDDM_IT(j, A), i, HPDDM_TOL(tol, A), mu, norm, s + i * mu, hasConverged, m[0]);
       if (std::find(hasConverged, hasConverged + mu, -m[0]) == hasConverged + mu) {
 #endif
